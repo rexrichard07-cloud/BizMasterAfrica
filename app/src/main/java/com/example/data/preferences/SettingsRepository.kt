@@ -46,7 +46,14 @@ data class BusinessSettings(
     val pinHash: String = "",
     val pinSalt: String = "",
     val onboardingCompleted: Boolean = false,
-    val lastBackupAt: Long = 0L
+    val lastBackupAt: Long = 0L,
+    val activeCloudBusinessId: String = "",
+    val activeCloudBusinessName: String = "",
+    val activeCloudBranchId: String = "hq",
+    val activeCloudBranchName: String = "Head Office",
+    val activeCloudRole: String = "OWNER",
+    val cloudDeviceId: String = "",
+    val lastCloudSyncAt: Long = 0L
 )
 
 class SettingsRepository(private val context: Context) {
@@ -80,6 +87,13 @@ class SettingsRepository(private val context: Context) {
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
+        val CLOUD_BUSINESS_ID = stringPreferencesKey("cloud_business_id")
+        val CLOUD_BUSINESS_NAME = stringPreferencesKey("cloud_business_name")
+        val CLOUD_BRANCH_ID = stringPreferencesKey("cloud_branch_id")
+        val CLOUD_BRANCH_NAME = stringPreferencesKey("cloud_branch_name")
+        val CLOUD_ROLE = stringPreferencesKey("cloud_role")
+        val CLOUD_DEVICE_ID = stringPreferencesKey("cloud_device_id")
+        val LAST_CLOUD_SYNC_AT = longPreferencesKey("last_cloud_sync_at")
     }
 
     val settings: Flow<BusinessSettings> = context.dataStore.data.map { prefs ->
@@ -116,7 +130,14 @@ class SettingsRepository(private val context: Context) {
             pinHash = prefs[Keys.PIN_HASH] ?: "",
             pinSalt = prefs[Keys.PIN_SALT] ?: "",
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L
+            lastBackupAt = prefs[Keys.LAST_BACKUP_AT] ?: 0L,
+            activeCloudBusinessId = prefs[Keys.CLOUD_BUSINESS_ID] ?: "",
+            activeCloudBusinessName = prefs[Keys.CLOUD_BUSINESS_NAME] ?: "",
+            activeCloudBranchId = prefs[Keys.CLOUD_BRANCH_ID] ?: "hq",
+            activeCloudBranchName = prefs[Keys.CLOUD_BRANCH_NAME] ?: "Head Office",
+            activeCloudRole = prefs[Keys.CLOUD_ROLE] ?: "OWNER",
+            cloudDeviceId = prefs[Keys.CLOUD_DEVICE_ID] ?: "",
+            lastCloudSyncAt = prefs[Keys.LAST_CLOUD_SYNC_AT] ?: 0L
         )
     }
 
@@ -242,6 +263,57 @@ class SettingsRepository(private val context: Context) {
     suspend fun dismissOnboarding() {
         context.dataStore.edit { prefs ->
             prefs[Keys.ONBOARDING_COMPLETED] = true
+        }
+    }
+
+    suspend fun getOrCreateDeviceId(): String {
+        var resolved = ""
+        context.dataStore.edit { prefs ->
+            val existing = prefs[Keys.CLOUD_DEVICE_ID]
+            if (!existing.isNullOrBlank()) {
+                resolved = existing
+            } else {
+                resolved = "dev-${java.util.UUID.randomUUID().toString().take(12)}"
+                prefs[Keys.CLOUD_DEVICE_ID] = resolved
+            }
+        }
+        return resolved
+    }
+
+    suspend fun setActiveCloudBusiness(businessId: String, businessName: String, role: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CLOUD_BUSINESS_ID] = businessId
+            prefs[Keys.CLOUD_BUSINESS_NAME] = businessName
+            prefs[Keys.CLOUD_ROLE] = role
+        }
+    }
+
+    suspend fun setActiveCloudBranch(branchId: String, branchName: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CLOUD_BRANCH_ID] = branchId
+            prefs[Keys.CLOUD_BRANCH_NAME] = branchName
+        }
+    }
+
+    suspend fun setActiveCloudRole(role: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CLOUD_ROLE] = role
+        }
+    }
+
+    suspend fun markCloudSyncCompleted(timestamp: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_CLOUD_SYNC_AT] = timestamp
+        }
+    }
+
+    suspend fun clearCloudContext() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CLOUD_BUSINESS_ID] = ""
+            prefs[Keys.CLOUD_BUSINESS_NAME] = ""
+            prefs[Keys.CLOUD_BRANCH_ID] = "hq"
+            prefs[Keys.CLOUD_BRANCH_NAME] = "Head Office"
+            prefs[Keys.CLOUD_ROLE] = "OWNER"
         }
     }
 }

@@ -72,9 +72,13 @@ object SecureCredentialsStore {
         apiKey: String,
         enabled: Boolean
     ) {
+        val cleanEndpoint = endpointUrl.trim()
+        require(cleanEndpoint.isEmpty() || cleanEndpoint.startsWith("https://", ignoreCase = true)) {
+            "Fiscal API endpoint must start with https:// for secure transmission."
+        }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().apply {
-            putString(KEY_ENDPOINT, encrypt(endpointUrl.trim()))
+            putString(KEY_ENDPOINT, encrypt(cleanEndpoint))
             putString(KEY_DEVICE_ID, deviceId.trim())
             if (apiKey.isNotBlank()) {
                 putString(KEY_API_SECRET, encrypt(apiKey.trim()))

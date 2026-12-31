@@ -10,10 +10,12 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.BizMasterRoot
 import com.example.ui.state.BizMasterViewModel
+import com.example.ui.state.CloudViewModel
 import com.example.ui.theme.BizMasterTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: BizMasterViewModel by viewModels()
+    private val cloudViewModel: CloudViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -23,7 +25,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             BizMasterTheme(themeMode = settings.themeMode) {
-                BizMasterRoot(viewModel = viewModel)
+                BizMasterRoot(viewModel = viewModel, cloudViewModel = cloudViewModel)
             }
         }
     }

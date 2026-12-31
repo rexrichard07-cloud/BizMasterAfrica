@@ -202,12 +202,13 @@ class BusinessRepository(private val db: BizMasterDatabase) {
 
     suspend fun deleteProduct(product: ProductEntity) = db.withTransaction {
         productDao.deleteProduct(product)
+        val remoteTag = product.remoteId?.takeIf { it.isNotBlank() }?.let { " | REMOTE:$it" } ?: ""
         syncOutboxDao.enqueue(
             SyncOutboxEntity(
                 entityType = "PRODUCT",
                 entityId = product.id,
                 action = "DELETE",
-                payloadSummary = "Deleted product: ${product.name}",
+                payloadSummary = "Deleted product: ${product.name}$remoteTag",
                 idempotencyKey = UUID.randomUUID().toString()
             )
         )
@@ -634,12 +635,13 @@ class BusinessRepository(private val db: BizMasterDatabase) {
 
     suspend fun deleteCustomer(customer: CustomerEntity) = db.withTransaction {
         customerDao.deleteCustomer(customer)
+        val remoteTag = customer.remoteId?.takeIf { it.isNotBlank() }?.let { " | REMOTE:$it" } ?: ""
         syncOutboxDao.enqueue(
             SyncOutboxEntity(
                 entityType = "CUSTOMER",
                 entityId = customer.id,
                 action = "DELETE",
-                payloadSummary = "Deleted customer: ${customer.name}",
+                payloadSummary = "Deleted customer: ${customer.name}$remoteTag",
                 idempotencyKey = UUID.randomUUID().toString()
             )
         )
@@ -750,12 +752,13 @@ class BusinessRepository(private val db: BizMasterDatabase) {
 
     suspend fun deleteExpense(expense: ExpenseEntity) = db.withTransaction {
         expenseDao.deleteExpense(expense)
+        val remoteTag = expense.remoteId?.takeIf { it.isNotBlank() }?.let { " | REMOTE:$it" } ?: ""
         syncOutboxDao.enqueue(
             SyncOutboxEntity(
                 entityType = "EXPENSE",
                 entityId = expense.id,
                 action = "DELETE",
-                payloadSummary = "Deleted expense: ${expense.description}",
+                payloadSummary = "Deleted expense: ${expense.description}$remoteTag",
                 idempotencyKey = UUID.randomUUID().toString()
             )
         )
@@ -765,7 +768,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
     // region Employees
     suspend fun addEmployee(name: String, role: String, phone: String, optionalPin: String): Long {
         val pinHash = if (optionalPin.isNotBlank()) {
-            PinSecurity.hashPin(optionalPin, "local_staff")
+            val salt = PinSecurity.generateSalt()
+            "$salt$${PinSecurity.hashPin(optionalPin, salt)}"
         } else {
             ""
         }

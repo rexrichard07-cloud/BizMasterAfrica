@@ -20,9 +20,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
@@ -47,6 +52,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.cloud.CloudAuthUser
+import com.example.data.cloud.CloudSyncStatus
+import com.example.data.cloud.UserRole
 import com.example.data.local.SyncOutboxEntity
 import com.example.data.preferences.BusinessSettings
 import com.example.ui.components.NavyHeader
@@ -75,7 +83,15 @@ fun MoreScreen(
     onOpenCustomers: () -> Unit,
     onOpenExpenses: () -> Unit,
     onOpenSettings: () -> Unit,
-    onLockApp: () -> Unit
+    onLockApp: () -> Unit,
+    cloudUser: CloudAuthUser? = null,
+    activeRole: UserRole = UserRole.OWNER,
+    syncStatus: CloudSyncStatus = CloudSyncStatus.SIGNED_OUT,
+    onOpenCloudAccount: () -> Unit = {},
+    onOpenRemoteMonitor: () -> Unit = {},
+    onOpenBranches: () -> Unit = {},
+    onOpenTeamRoles: () -> Unit = {},
+    onOpenDevices: () -> Unit = {}
 ) {
     var showSyncDialog by remember { mutableStateOf(false) }
 
@@ -134,32 +150,106 @@ fun MoreScreen(
 
             item {
                 MoreMenuTile(
-                    title = strings.customersAndDebts,
-                    subtitle = "$customerCount customer(s) · ${Formatters.formatMoney(outstandingDebtTotal, settings.currencyCode)} owing",
-                    icon = Icons.Default.People,
-                    accent = AmberWarning,
-                    container = AmberContainer,
-                    testTag = "more_customers_tile",
-                    onClick = onOpenCustomers
+                    title = "Cloud & Accounts",
+                    subtitle = when {
+                        cloudUser == null -> "Sign in with Google for cloud sync & multi-device access"
+                        settings.activeCloudBusinessId.isBlank() -> "${cloudUser.email} · Tap to create or join a business"
+                        syncStatus == CloudSyncStatus.REVOKED -> "Access revoked by owner"
+                        else -> "${settings.activeCloudBusinessName} · ${activeRole.label} · ${settings.activeCloudBranchName}"
+                    },
+                    icon = if (syncStatus == CloudSyncStatus.SYNCED) Icons.Default.CloudDone else Icons.Default.CloudSync,
+                    accent = if (syncStatus == CloudSyncStatus.REVOKED) CoralDanger else EmeraldPrimary,
+                    container = if (syncStatus == CloudSyncStatus.REVOKED) CoralContainer else EmeraldContainer,
+                    testTag = "more_cloud_account_tile",
+                    onClick = onOpenCloudAccount
                 )
             }
 
-            item {
-                MoreMenuTile(
-                    title = strings.expenses,
-                    subtitle = "$expenseCount expense record(s)",
-                    icon = Icons.Default.ReceiptLong,
-                    accent = CoralDanger,
-                    container = CoralContainer,
-                    testTag = "more_expenses_tile",
-                    onClick = onOpenExpenses
-                )
+            if (cloudUser != null && settings.activeCloudBusinessId.isNotBlank()) {
+                if (activeRole.canViewRemoteMonitor) {
+                    item {
+                        MoreMenuTile(
+                            title = "Remote Monitor",
+                            subtitle = "Live multi-branch sales, expenses, profit & audit logs",
+                            icon = Icons.Default.MonitorHeart,
+                            accent = EmeraldPrimary,
+                            container = EmeraldContainer,
+                            testTag = "more_remote_monitor_tile",
+                            onClick = onOpenRemoteMonitor
+                        )
+                    }
+                }
+                item {
+                    MoreMenuTile(
+                        title = "Branches",
+                        subtitle = "Active: ${settings.activeCloudBranchName} (${settings.countryName})",
+                        icon = Icons.Default.Public,
+                        accent = NavyPrimary,
+                        container = NavyContainer,
+                        testTag = "more_branches_tile",
+                        onClick = onOpenBranches
+                    )
+                }
+                if (activeRole == UserRole.OWNER || activeRole == UserRole.MANAGER) {
+                    item {
+                        MoreMenuTile(
+                            title = "Team & Roles",
+                            subtitle = "Invite employees & manage the 6 access roles",
+                            icon = Icons.Default.Groups,
+                            accent = AmberWarning,
+                            container = AmberContainer,
+                            testTag = "more_team_roles_tile",
+                            onClick = onOpenTeamRoles
+                        )
+                    }
+                }
+                if (activeRole == UserRole.OWNER) {
+                    item {
+                        MoreMenuTile(
+                            title = "Authorized Devices",
+                            subtitle = "View connected phones & revoke access",
+                            icon = Icons.Default.Devices,
+                            accent = CoralDanger,
+                            container = CoralContainer,
+                            testTag = "more_devices_tile",
+                            onClick = onOpenDevices
+                        )
+                    }
+                }
+            }
+
+            if (activeRole.canManageCustomers || activeRole == UserRole.VIEWER) {
+                item {
+                    MoreMenuTile(
+                        title = strings.customersAndDebts,
+                        subtitle = "$customerCount customer(s) · ${Formatters.formatMoney(outstandingDebtTotal, settings.currencyCode)} owing",
+                        icon = Icons.Default.People,
+                        accent = AmberWarning,
+                        container = AmberContainer,
+                        testTag = "more_customers_tile",
+                        onClick = onOpenCustomers
+                    )
+                }
+            }
+
+            if (activeRole.canViewExpenses) {
+                item {
+                    MoreMenuTile(
+                        title = strings.expenses,
+                        subtitle = "$expenseCount expense record(s)",
+                        icon = Icons.Default.ReceiptLong,
+                        accent = CoralDanger,
+                        container = CoralContainer,
+                        testTag = "more_expenses_tile",
+                        onClick = onOpenExpenses
+                    )
+                }
             }
 
             item {
                 MoreMenuTile(
                     title = strings.settings,
-                    subtitle = "Profile, logo, currency, language, backup & PIN",
+                    subtitle = "Profile, logo, currency, language, tax, printers & PIN",
                     icon = Icons.Default.Settings,
                     accent = NavyPrimary,
                     container = NavyContainer,
@@ -171,7 +261,11 @@ fun MoreScreen(
             item {
                 MoreMenuTile(
                     title = "Offline Sync Queue",
-                    subtitle = "$pendingSyncCount local change(s) ready for future cloud sync",
+                    subtitle = if (settings.activeCloudBusinessId.isNotBlank()) {
+                        "$pendingSyncCount pending change(s) · auto-syncs when online"
+                    } else {
+                        "$pendingSyncCount local change(s) queued offline"
+                    },
                     icon = Icons.Default.CloudSync,
                     accent = EmeraldPrimary,
                     container = EmeraldContainer,
@@ -201,7 +295,7 @@ fun MoreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "All your records are safely stored locally on this device. This queue prepares every change so a future online sync version can upload seamlessly.",
+                        "All records are stored locally first so the app works offline. When signed in to a cloud business, queued changes automatically synchronize to Cloud Firestore as soon as internet returns.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

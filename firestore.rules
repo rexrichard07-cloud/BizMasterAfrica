@@ -1,0 +1,449 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===== Helper Functions =====
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerUid(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasValidVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isRoleValid(role) {
+      return role in ['OWNER', 'MANAGER', 'CASHIER', 'ACCOUNTANT', 'STOCK_CONTROLLER', 'VIEWER'];
+    }
+
+    function isEmployeeRole(role) {
+      return role in ['MANAGER', 'CASHIER', 'ACCOUNTANT', 'STOCK_CONTROLLER', 'VIEWER'];
+    }
+
+    function isStatusValid(status) {
+      return status in ['ACTIVE', 'REVOKED'];
+    }
+
+    function isBranchListValid(list) {
+      return list is list && list.size() > 0 && list.size() <= 20;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isBusinessOwnerBootstrap(businessId) {
+      return isSignedIn()
+        && existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+        && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isBusinessDocOwner(businessId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
+    }
+
+    function memberPath(businessId, uid) {
+      return /databases/$(database)/documents/businesses/$(businessId)/members/$(uid);
+    }
+
+    function getMemberData(businessId) {
+      return get(memberPath(businessId, request.auth.uid)).data;
+    }
+
+    function isActiveMember(businessId) {
+      return isSignedIn()
+        && exists(memberPath(businessId, request.auth.uid))
+        && getMemberData(businessId).status == 'ACTIVE';
+    }
+
+    function getMemberRole(businessId) {
+      return getMemberData(businessId).role;
+    }
+
+    function isRoleOwner(businessId) {
+      return isActiveMember(businessId) && getMemberRole(businessId) == 'OWNER';
+    }
+
+    function isRoleOwnerOrManager(businessId) {
+      return isActiveMember(businessId) && getMemberRole(businessId) in ['OWNER', 'MANAGER'];
+    }
+
+    function isRoleIn(businessId, roles) {
+      return isActiveMember(businessId) && getMemberRole(businessId) in roles;
+    }
+
+    // Strict branch-level isolation: OWNER accesses all branches; employees only their assigned branchIds.
+    function hasBranchAccess(businessId, branchId) {
+      return isActiveMember(businessId)
+        && isNonEmptyString(branchId, 64)
+        && (
+          getMemberRole(businessId) == 'OWNER'
+          || (getMemberData(businessId).branchIds is list && branchId in getMemberData(businessId).branchIds)
+        );
+    }
+
+    function isActiveDevice(businessId, deviceId) {
+      return isNonEmptyString(deviceId, 128)
+        && exists(/databases/$(database)/documents/businesses/$(businessId)/devices/$(deviceId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)/devices/$(deviceId)).data.userId == request.auth.uid
+        && get(/databases/$(database)/documents/businesses/$(businessId)/devices/$(deviceId)).data.status == 'ACTIVE';
+    }
+
+    function hasMatchingPendingInvite(inviteCode, businessId, role, branchIds) {
+      return hasValidVerifiedEmail()
+        && isNonEmptyString(inviteCode, 64)
+        && exists(/databases/$(database)/documents/pending_invites/$(inviteCode))
+        && get(/databases/$(database)/documents/pending_invites/$(inviteCode)).data.status == 'PENDING'
+        && get(/databases/$(database)/documents/pending_invites/$(inviteCode)).data.businessId == businessId
+        && get(/databases/$(database)/documents/pending_invites/$(inviteCode)).data.role == role
+        && get(/databases/$(database)/documents/pending_invites/$(inviteCode)).data.branchIds == branchIds
+        && get(/databases/$(database)/documents/pending_invites/$(inviteCode)).data.email == request.auth.token.email.lower();
+    }
+
+    // ===== User Memberships Index =====
+    match /user_memberships/{userId}/businesses/{businessId} {
+      allow read: if isOwnerUid(userId);
+      allow create: if isOwnerUid(userId)
+        && request.resource.data.businessId == businessId
+        && isNonEmptyString(request.resource.data.businessName, 120)
+        && isRoleValid(request.resource.data.role)
+        && request.resource.data.status == 'ACTIVE'
+        && isBranchListValid(request.resource.data.branchIds)
+        && isValidTimestamp(request.resource.data.joinedAt)
+        && isValidTimestamp(request.resource.data.updatedAt)
+        && (
+          (request.resource.data.role == 'OWNER' && (isBusinessOwnerBootstrap(businessId) || isBusinessDocOwner(businessId)))
+          || (isEmployeeRole(request.resource.data.role)
+              && request.resource.data.inviteCode is string
+              && hasMatchingPendingInvite(request.resource.data.inviteCode, businessId, request.resource.data.role, request.resource.data.branchIds))
+        );
+      allow update: if isSignedIn()
+        && request.resource.data.businessId == resource.data.businessId
+        && isValidTimestamp(request.resource.data.updatedAt)
+        && (
+          (isOwnerUid(userId)
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.branchIds == resource.data.branchIds
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['businessName', 'updatedAt']))
+          || (isRoleOwner(businessId) || isBusinessDocOwner(businessId))
+        );
+      allow delete: if isOwnerUid(userId) || isBusinessDocOwner(businessId);
+    }
+
+    // ===== Top-level Pending Invites Lookup (get-only for invitee) =====
+    match /pending_invites/{inviteCode} {
+      allow get: if isSignedIn() && (
+        isBusinessDocOwner(resource.data.businessId)
+        || (hasValidVerifiedEmail() && resource.data.email == request.auth.token.email.lower())
+      );
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isRoleOwner(request.resource.data.businessId)
+        && request.resource.data.createdBy == request.auth.uid
+        && isNonEmptyString(request.resource.data.businessName, 120)
+        && isNonEmptyString(request.resource.data.email, 160)
+        && request.resource.data.email == request.resource.data.email.lower()
+        && isEmployeeRole(request.resource.data.role)
+        && isBranchListValid(request.resource.data.branchIds)
+        && request.resource.data.status == 'PENDING'
+        && isValidTimestamp(request.resource.data.createdAt)
+        && isValidTimestamp(request.resource.data.updatedAt);
+      allow update: if isSignedIn()
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.branchIds == resource.data.branchIds
+        && request.resource.data.createdBy == resource.data.createdBy
+        && isValidTimestamp(request.resource.data.updatedAt)
+        && (
+          (isRoleOwner(resource.data.businessId) && request.resource.data.status in ['PENDING', 'REVOKED'])
+          || (hasValidVerifiedEmail()
+              && resource.data.email == request.auth.token.email.lower()
+              && resource.data.status == 'PENDING'
+              && request.resource.data.status == 'ACCEPTED'
+              && request.resource.data.acceptedByUid == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt']))
+        );
+      allow delete: if isSignedIn() && isRoleOwner(resource.data.businessId);
+    }
+
+    // ===== Root Business Document =====
+    match /businesses/{businessId} {
+      allow get: if isActiveMember(businessId) || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && isNonEmptyString(request.resource.data.name, 120)
+        && isNonEmptyString(request.resource.data.currencyCode, 8)
+        && isNonEmptyString(request.resource.data.defaultCountryCode, 8)
+        && isNonEmptyString(request.resource.data.taxSystem, 24)
+        && isValidTimestamp(request.resource.data.createdAt)
+        && isValidTimestamp(request.resource.data.updatedAt);
+      allow update: if isRoleOwner(businessId)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && isNonEmptyString(request.resource.data.name, 120)
+        && isValidTimestamp(request.resource.data.updatedAt);
+      allow delete: if isBusinessDocOwner(businessId);
+
+      // ----- Team Members & Roles -----
+      match /members/{memberUid} {
+        allow get: if isOwnerUid(memberUid) || isRoleOwnerOrManager(businessId) || isBusinessDocOwner(businessId);
+        allow list: if isRoleOwnerOrManager(businessId) || isBusinessDocOwner(businessId);
+        allow create: if isSignedIn()
+          && request.resource.data.userId == memberUid
+          && isNonEmptyString(request.resource.data.email, 160)
+          && request.resource.data.email == request.resource.data.email.lower()
+          && isNonEmptyString(request.resource.data.displayName, 120)
+          && isRoleValid(request.resource.data.role)
+          && isBranchListValid(request.resource.data.branchIds)
+          && request.resource.data.status == 'ACTIVE'
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt)
+          && (
+            (memberUid == request.auth.uid
+              && request.resource.data.role == 'OWNER'
+              && isBusinessOwnerBootstrap(businessId))
+            || (memberUid == request.auth.uid
+              && isEmployeeRole(request.resource.data.role)
+              && request.resource.data.inviteCode is string
+              && hasMatchingPendingInvite(request.resource.data.inviteCode, businessId, request.resource.data.role, request.resource.data.branchIds))
+            || isRoleOwner(businessId)
+          );
+        allow update: if isRoleOwner(businessId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isRoleValid(request.resource.data.role)
+          && isStatusValid(request.resource.data.status)
+          && isBranchListValid(request.resource.data.branchIds)
+          && isValidTimestamp(request.resource.data.updatedAt)
+          && !(memberUid == request.auth.uid && (request.resource.data.role != 'OWNER' || request.resource.data.status != 'ACTIVE'));
+        allow delete: if isRoleOwner(businessId) && memberUid != request.auth.uid;
+      }
+
+      // ----- Business-Scoped Invites -----
+      match /invites/{inviteCode} {
+        allow read: if isRoleOwnerOrManager(businessId) || isBusinessDocOwner(businessId);
+        allow create: if isRoleOwner(businessId)
+          && request.resource.data.businessId == businessId
+          && request.resource.data.createdBy == request.auth.uid
+          && isNonEmptyString(request.resource.data.businessName, 120)
+          && isNonEmptyString(request.resource.data.email, 160)
+          && request.resource.data.email == request.resource.data.email.lower()
+          && isEmployeeRole(request.resource.data.role)
+          && isBranchListValid(request.resource.data.branchIds)
+          && request.resource.data.status == 'PENDING'
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow update: if isSignedIn()
+          && request.resource.data.businessId == resource.data.businessId
+          && request.resource.data.email == resource.data.email
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.branchIds == resource.data.branchIds
+          && isValidTimestamp(request.resource.data.updatedAt)
+          && (
+            (isRoleOwner(businessId) && request.resource.data.status in ['PENDING', 'REVOKED'])
+            || (hasValidVerifiedEmail()
+                && resource.data.email == request.auth.token.email.lower()
+                && resource.data.status == 'PENDING'
+                && request.resource.data.status == 'ACCEPTED'
+                && request.resource.data.acceptedByUid == request.auth.uid
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt']))
+          );
+        allow delete: if isRoleOwner(businessId);
+      }
+
+      // ----- Multi-Country Branches (branch-scoped read for employees) -----
+      match /branches/{branchId} {
+        allow get: if isRoleOwner(businessId) || isBusinessDocOwner(businessId) || hasBranchAccess(businessId, branchId);
+        allow list: if isRoleOwner(businessId) || isBusinessDocOwner(businessId) || isActiveMember(businessId);
+        allow create: if (isRoleOwner(businessId) || isBusinessOwnerBootstrap(businessId))
+          && request.resource.data.businessId == businessId
+          && isNonEmptyString(request.resource.data.name, 100)
+          && isNonEmptyString(request.resource.data.countryCode, 8)
+          && isNonEmptyString(request.resource.data.currencyCode, 8)
+          && isNonEmptyString(request.resource.data.taxSystem, 24)
+          && request.resource.data.active is bool
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow update: if isRoleOwner(businessId)
+          && request.resource.data.businessId == resource.data.businessId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isNonEmptyString(request.resource.data.name, 100)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow delete: if isRoleOwner(businessId);
+      }
+
+      // ----- Authorized Devices & Instant Revocation (role pinned to actual membership role) -----
+      match /devices/{deviceId} {
+        allow get: if isRoleOwner(businessId) || isBusinessDocOwner(businessId) || (isSignedIn() && resource.data.userId == request.auth.uid);
+        allow list: if isRoleOwner(businessId) || isBusinessDocOwner(businessId);
+        allow create: if (isActiveMember(businessId) || isBusinessOwnerBootstrap(businessId))
+          && request.resource.data.deviceId == deviceId
+          && request.resource.data.userId == request.auth.uid
+          && isNonEmptyString(request.resource.data.deviceName, 100)
+          && isNonEmptyString(request.resource.data.platform, 40)
+          && isRoleValid(request.resource.data.role)
+          && (
+            (isBusinessOwnerBootstrap(businessId) && request.resource.data.role == 'OWNER')
+            || (isActiveMember(businessId) && request.resource.data.role == getMemberRole(businessId))
+          )
+          && request.resource.data.status == 'ACTIVE'
+          && isValidTimestamp(request.resource.data.lastSeenAt)
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow update: if isSignedIn()
+          && request.resource.data.deviceId == resource.data.deviceId
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isValidTimestamp(request.resource.data.updatedAt)
+          && (
+            (isRoleOwner(businessId) && isStatusValid(request.resource.data.status))
+            || (resource.data.userId == request.auth.uid
+                && isActiveMember(businessId)
+                && request.resource.data.role == getMemberRole(businessId)
+                && resource.data.status == 'ACTIVE'
+                && request.resource.data.status == 'ACTIVE'
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deviceName', 'appVersion', 'role', 'lastSeenAt', 'updatedAt']))
+          );
+        allow delete: if isRoleOwner(businessId);
+      }
+
+      // ----- Products / Stock (branch-scoped + cashier decrement-only) -----
+      match /products/{productId} {
+        allow read: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'CASHIER', 'ACCOUNTANT', 'STOCK_CONTROLLER', 'VIEWER'])
+          && hasBranchAccess(businessId, resource.data.branchId);
+        allow create: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'STOCK_CONTROLLER'])
+          && hasBranchAccess(businessId, request.resource.data.branchId)
+          && isActiveDevice(businessId, request.resource.data.deviceId)
+          && request.resource.data.businessId == businessId
+          && isNonEmptyString(request.resource.data.name, 140)
+          && request.resource.data.buyingPrice is number && request.resource.data.buyingPrice >= 0
+          && request.resource.data.sellingPrice is number && request.resource.data.sellingPrice >= 0
+          && request.resource.data.quantity is int && request.resource.data.quantity >= 0
+          && request.resource.data.updatedByUid == request.auth.uid
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow update: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'CASHIER', 'STOCK_CONTROLLER'])
+          && hasBranchAccess(businessId, resource.data.branchId)
+          && request.resource.data.branchId == resource.data.branchId
+          && isActiveDevice(businessId, request.resource.data.deviceId)
+          && request.resource.data.businessId == resource.data.businessId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.quantity is int && request.resource.data.quantity >= 0
+          && request.resource.data.updatedByUid == request.auth.uid
+          && isValidTimestamp(request.resource.data.updatedAt)
+          && (
+            isRoleIn(businessId, ['OWNER', 'MANAGER', 'STOCK_CONTROLLER'])
+            || (request.resource.data.quantity <= resource.data.quantity
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['quantity', 'deviceId', 'updatedByUid', 'updatedAt']))
+          );
+        allow delete: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'STOCK_CONTROLLER'])
+          && hasBranchAccess(businessId, resource.data.branchId);
+      }
+
+      // ----- Immutable Sales Ledger (branch-scoped + idempotency key doc ID) -----
+      match /sales/{saleId} {
+        allow read: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'CASHIER', 'ACCOUNTANT', 'STOCK_CONTROLLER', 'VIEWER'])
+          && hasBranchAccess(businessId, resource.data.branchId);
+        allow create: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'CASHIER'])
+          && hasBranchAccess(businessId, request.resource.data.branchId)
+          && isActiveDevice(businessId, request.resource.data.deviceId)
+          && request.resource.data.businessId == businessId
+          && request.resource.data.idempotencyKey == saleId
+          && isNonEmptyString(request.resource.data.receiptNumber, 64)
+          && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+          && request.resource.data.totalCost is number && request.resource.data.totalCost >= 0
+          && request.resource.data.cashierUid == request.auth.uid
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow update, delete: if false;
+      }
+
+      // ----- Customers & Credit Balances (branch-scoped) -----
+      match /customers/{customerId} {
+        allow read: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'CASHIER', 'ACCOUNTANT', 'VIEWER'])
+          && hasBranchAccess(businessId, resource.data.branchId);
+        allow create: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'CASHIER', 'ACCOUNTANT'])
+          && hasBranchAccess(businessId, request.resource.data.branchId)
+          && isActiveDevice(businessId, request.resource.data.deviceId)
+          && request.resource.data.businessId == businessId
+          && isNonEmptyString(request.resource.data.name, 140)
+          && request.resource.data.creditLimit is number && request.resource.data.creditLimit >= 0
+          && request.resource.data.balance is number && request.resource.data.balance >= 0
+          && request.resource.data.updatedByUid == request.auth.uid
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow update: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'CASHIER', 'ACCOUNTANT'])
+          && hasBranchAccess(businessId, resource.data.branchId)
+          && request.resource.data.branchId == resource.data.branchId
+          && isActiveDevice(businessId, request.resource.data.deviceId)
+          && request.resource.data.businessId == resource.data.businessId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.balance is number && request.resource.data.balance >= 0
+          && request.resource.data.updatedByUid == request.auth.uid
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow delete: if isRoleIn(businessId, ['OWNER', 'MANAGER'])
+          && hasBranchAccess(businessId, resource.data.branchId);
+      }
+
+      // ----- Expenses (branch-scoped) -----
+      match /expenses/{expenseId} {
+        allow read: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'ACCOUNTANT', 'VIEWER'])
+          && hasBranchAccess(businessId, resource.data.branchId);
+        allow create: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'ACCOUNTANT'])
+          && hasBranchAccess(businessId, request.resource.data.branchId)
+          && isActiveDevice(businessId, request.resource.data.deviceId)
+          && request.resource.data.businessId == businessId
+          && isNonEmptyString(request.resource.data.category, 64)
+          && isNonEmptyString(request.resource.data.description, 200)
+          && request.resource.data.amount is number && request.resource.data.amount >= 0
+          && request.resource.data.recordedByUid == request.auth.uid
+          && isValidTimestamp(request.resource.data.createdAt)
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow update: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'ACCOUNTANT'])
+          && hasBranchAccess(businessId, resource.data.branchId)
+          && request.resource.data.branchId == resource.data.branchId
+          && isActiveDevice(businessId, request.resource.data.deviceId)
+          && request.resource.data.businessId == resource.data.businessId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.amount is number && request.resource.data.amount >= 0
+          && request.resource.data.recordedByUid == resource.data.recordedByUid
+          && isValidTimestamp(request.resource.data.updatedAt);
+        allow delete: if isRoleIn(businessId, ['OWNER', 'MANAGER'])
+          && hasBranchAccess(businessId, resource.data.branchId);
+      }
+
+      // ----- Immutable Audit Logs -----
+      match /audit_logs/{logId} {
+        allow read: if isRoleIn(businessId, ['OWNER', 'MANAGER', 'ACCOUNTANT']);
+        allow create: if isActiveMember(businessId)
+          && request.resource.data.businessId == businessId
+          && request.resource.data.actorUid == request.auth.uid
+          && isNonEmptyString(request.resource.data.actorName, 120)
+          && isNonEmptyString(request.resource.data.action, 64)
+          && isNonEmptyString(request.resource.data.summary, 300)
+          && isValidTimestamp(request.resource.data.createdAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

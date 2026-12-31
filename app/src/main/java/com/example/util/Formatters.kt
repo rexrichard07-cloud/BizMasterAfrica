@@ -2,6 +2,8 @@ package com.example.util
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
@@ -188,6 +190,9 @@ object Formatters {
 
 object PinSecurity {
     private val random = SecureRandom()
+    private const val PBKDF2_PREFIX = "pbkdf2_v1:"
+    private const val PBKDF2_ITERATIONS = 100_000
+    private const val PBKDF2_KEY_BITS = 256
 
     fun generateSalt(): String {
         val bytes = ByteArray(16)
@@ -196,6 +201,20 @@ object PinSecurity {
     }
 
     fun hashPin(pin: String, salt: String): String {
+        return runCatching {
+            val saltBytes = salt.toByteArray(Charsets.UTF_8)
+            val spec = PBEKeySpec(pin.toCharArray(), saltBytes, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS)
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val hash = factory.generateSecret(spec).encoded
+            PBKDF2_PREFIX + hash.joinToString("") { "%02x".format(it) }
+        }.getOrElse {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val input = "$salt:$pin".toByteArray(Charsets.UTF_8)
+            digest.digest(input).joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun legacySha256(pin: String, salt: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val input = "$salt:$pin".toByteArray(Charsets.UTF_8)
         return digest.digest(input).joinToString("") { "%02x".format(it) }
@@ -203,6 +222,14 @@ object PinSecurity {
 
     fun verifyPin(pin: String, salt: String, expectedHash: String): Boolean {
         if (salt.isBlank() || expectedHash.isBlank()) return false
-        return hashPin(pin, salt) == expectedHash
+        val actualHash = if (expectedHash.startsWith(PBKDF2_PREFIX)) {
+            hashPin(pin, salt)
+        } else {
+            legacySha256(pin, salt)
+        }
+        return MessageDigest.isEqual(
+            actualHash.toByteArray(Charsets.UTF_8),
+            expectedHash.toByteArray(Charsets.UTF_8)
+        )
     }
 }

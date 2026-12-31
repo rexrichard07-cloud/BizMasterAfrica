@@ -42,18 +42,24 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.PinLockOverlay
 import com.example.ui.i18n.Strings
+import com.example.ui.screens.BranchesScreen
+import com.example.ui.screens.CloudAccountScreen
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DeviceManagementScreen
 import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.LanguageSettingsScreen
 import com.example.ui.screens.MoreScreen
 import com.example.ui.screens.PrinterSettingsScreen
+import com.example.ui.screens.RemoteMonitorScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockScreen
 import com.example.ui.screens.TaxSettingsScreen
+import com.example.ui.screens.TeamAndRolesScreen
 import com.example.ui.state.BizMasterViewModel
+import com.example.ui.state.CloudViewModel
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.NavyPrimary
@@ -73,11 +79,19 @@ enum class MoreSubScreen {
     SETTINGS,
     LANGUAGES,
     TAX_SETTINGS,
-    PRINTER_SETTINGS
+    PRINTER_SETTINGS,
+    CLOUD_ACCOUNT,
+    TEAM_ROLES,
+    BRANCHES,
+    DEVICES,
+    REMOTE_MONITOR
 }
 
 @Composable
-fun BizMasterRoot(viewModel: BizMasterViewModel) {
+fun BizMasterRoot(
+    viewModel: BizMasterViewModel,
+    cloudViewModel: CloudViewModel
+) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
@@ -102,6 +116,21 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
     val printJobs by viewModel.printJobs.collectAsStateWithLifecycle()
     val lastPrintError by viewModel.lastPrintError.collectAsStateWithLifecycle()
 
+    // Cloud & multi-user state
+    val cloudUser by cloudViewModel.cloudUser.collectAsStateWithLifecycle()
+    val authBusy by cloudViewModel.authBusy.collectAsStateWithLifecycle()
+    val syncBusy by cloudViewModel.syncBusy.collectAsStateWithLifecycle()
+    val syncStatus by cloudViewModel.syncStatus.collectAsStateWithLifecycle()
+    val lastSyncError by cloudViewModel.lastSyncError.collectAsStateWithLifecycle()
+    val myBusinesses by cloudViewModel.myBusinesses.collectAsStateWithLifecycle()
+    val activeRole by cloudViewModel.activeRole.collectAsStateWithLifecycle()
+    val cloudMembers by cloudViewModel.cloudMembers.collectAsStateWithLifecycle()
+    val cloudInvites by cloudViewModel.cloudInvites.collectAsStateWithLifecycle()
+    val cloudBranches by cloudViewModel.cloudBranches.collectAsStateWithLifecycle()
+    val cloudDevices by cloudViewModel.cloudDevices.collectAsStateWithLifecycle()
+    val remoteMonitor by cloudViewModel.remoteMonitor.collectAsStateWithLifecycle()
+    val lastInviteCode by cloudViewModel.lastInviteCode.collectAsStateWithLifecycle()
+
     val strings = remember(settings.languageCode) { Strings.forLanguage(settings.languageCode) }
     val layoutDirection = remember(settings.languageCode) {
         if (Strings.isRtl(settings.languageCode)) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -109,7 +138,17 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
+        cloudViewModel.attemptAutoSignIn(context)
+    }
+
+    LaunchedEffect(Unit) {
         viewModel.message.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        cloudViewModel.message.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -227,29 +266,57 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                     metrics = dashboard,
                     isOnline = isOnline,
                     pendingSyncCount = pendingSyncCount,
-                    onNewSale = { currentTab = MainTab.SALES },
+                    onNewSale = {
+                        if (activeRole.canSell) {
+                            currentTab = MainTab.SALES
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot process sales.")
+                        }
+                    },
                     onAddProduct = {
-                        openAddProductFlag = true
-                        currentTab = MainTab.STOCK
+                        if (activeRole.canManageStock) {
+                            openAddProductFlag = true
+                            currentTab = MainTab.STOCK
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot add stock.")
+                        }
                     },
                     onRecordExpense = {
-                        openAddExpenseFlag = true
-                        moreSubScreen = MoreSubScreen.EXPENSES
-                        currentTab = MainTab.MORE
+                        if (activeRole.canManageExpenses) {
+                            openAddExpenseFlag = true
+                            moreSubScreen = MoreSubScreen.EXPENSES
+                            currentTab = MainTab.MORE
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot record expenses.")
+                        }
                     },
                     onAddCustomer = {
-                        openAddCustomerFlag = true
-                        moreSubScreen = MoreSubScreen.CUSTOMERS
-                        currentTab = MainTab.MORE
+                        if (activeRole.canManageCustomers) {
+                            openAddCustomerFlag = true
+                            moreSubScreen = MoreSubScreen.CUSTOMERS
+                            currentTab = MainTab.MORE
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot add customers.")
+                        }
                     },
-                    onViewReports = { currentTab = MainTab.REPORTS },
+                    onViewReports = {
+                        if (activeRole.canViewReports) {
+                            currentTab = MainTab.REPORTS
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot view financial reports.")
+                        }
+                    },
                     onOpenLowStock = {
                         filterLowStockFlag = true
                         currentTab = MainTab.STOCK
                     },
                     onOpenDebts = {
-                        moreSubScreen = MoreSubScreen.CUSTOMERS
-                        currentTab = MainTab.MORE
+                        if (activeRole.canManageCustomers || activeRole == com.example.data.cloud.UserRole.VIEWER) {
+                            moreSubScreen = MoreSubScreen.CUSTOMERS
+                            currentTab = MainTab.MORE
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot view customer debts.")
+                        }
                     },
                     onOpenSettings = {
                         moreSubScreen = MoreSubScreen.SETTINGS
@@ -272,12 +339,26 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                         filterLowStockFlag = false
                     },
                     onSaveProduct = { id, name, sku, cat, buy, sell, qty, low, unit, img, notes, taxCatId ->
-                        viewModel.saveProduct(id, name, sku, cat, buy, sell, qty, low, unit, img, notes, taxCatId)
+                        if (activeRole.canManageStock) {
+                            viewModel.saveProduct(id, name, sku, cat, buy, sell, qty, low, unit, img, notes, taxCatId)
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot modify stock items.")
+                        }
                     },
                     onAdjustStock = { pid, delta, type, note ->
-                        viewModel.adjustStock(pid, delta, type, note)
+                        if (activeRole.canManageStock) {
+                            viewModel.adjustStock(pid, delta, type, note)
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot adjust stock quantities.")
+                        }
                     },
-                    onDeleteProduct = { viewModel.deleteProduct(it) }
+                    onDeleteProduct = {
+                        if (activeRole.canManageStock) {
+                            viewModel.deleteProduct(it)
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot delete products.")
+                        }
+                    }
                 )
 
                 MainTab.SALES -> SalesScreen(
@@ -299,7 +380,13 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                     onSelectCustomer = { viewModel.updateSelectedCustomer(it) },
                     onUpdateAmountPaid = { viewModel.updateAmountPaidInput(it) },
                     onUpdateNote = { viewModel.updateSaleNote(it) },
-                    onCompleteSale = { viewModel.completeSale {} },
+                    onCompleteSale = {
+                        if (activeRole.canSell) {
+                            viewModel.completeSale {}
+                        } else {
+                            viewModel.emitMessage("Your role (${activeRole.label}) cannot complete sales.")
+                        }
+                    },
                     onShowReceipt = { viewModel.showReceipt(it) },
                     onPrintReceipt = { receipt, isReprint -> viewModel.printReceipt(context, receipt, isReprint) },
                     onClearPrintError = { viewModel.clearPrintError() },
@@ -333,7 +420,15 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                         onOpenCustomers = { moreSubScreen = MoreSubScreen.CUSTOMERS },
                         onOpenExpenses = { moreSubScreen = MoreSubScreen.EXPENSES },
                         onOpenSettings = { moreSubScreen = MoreSubScreen.SETTINGS },
-                        onLockApp = { viewModel.lockApp() }
+                        onLockApp = { viewModel.lockApp() },
+                        cloudUser = cloudUser,
+                        activeRole = activeRole,
+                        syncStatus = syncStatus,
+                        onOpenCloudAccount = { moreSubScreen = MoreSubScreen.CLOUD_ACCOUNT },
+                        onOpenRemoteMonitor = { moreSubScreen = MoreSubScreen.REMOTE_MONITOR },
+                        onOpenBranches = { moreSubScreen = MoreSubScreen.BRANCHES },
+                        onOpenTeamRoles = { moreSubScreen = MoreSubScreen.TEAM_ROLES },
+                        onOpenDevices = { moreSubScreen = MoreSubScreen.DEVICES }
                     )
 
                     MoreSubScreen.CUSTOMERS -> CustomersScreen(
@@ -345,11 +440,25 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                         onConsumeLaunchFlag = { openAddCustomerFlag = false },
                         onBack = { moreSubScreen = MoreSubScreen.HUB },
                         onSaveCustomer = { id, name, phone, addr, limit, notes ->
-                            viewModel.saveCustomer(id, name, phone, addr, limit, notes)
+                            if (activeRole.canManageCustomers) {
+                                viewModel.saveCustomer(id, name, phone, addr, limit, notes)
+                            } else {
+                                viewModel.emitMessage("Your role (${activeRole.label}) cannot edit customers.")
+                            }
                         },
-                        onDeleteCustomer = { viewModel.deleteCustomer(it) },
+                        onDeleteCustomer = {
+                            if (activeRole.canManageCustomers) {
+                                viewModel.deleteCustomer(it)
+                            } else {
+                                viewModel.emitMessage("Your role (${activeRole.label}) cannot delete customers.")
+                            }
+                        },
                         onRecordDebtTx = { cid, type, amt, method, note ->
-                            viewModel.recordDebtTransaction(cid, type, amt, method, note)
+                            if (activeRole.canManageCustomers) {
+                                viewModel.recordDebtTransaction(cid, type, amt, method, note)
+                            } else {
+                                viewModel.emitMessage("Your role (${activeRole.label}) cannot record debt transactions.")
+                            }
                         }
                     )
 
@@ -361,9 +470,19 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                         onConsumeLaunchFlag = { openAddExpenseFlag = false },
                         onBack = { moreSubScreen = MoreSubScreen.HUB },
                         onSaveExpense = { id, cat, desc, amt, method, note, ts ->
-                            viewModel.saveExpense(id, cat, desc, amt, method, note, ts)
+                            if (activeRole.canManageExpenses) {
+                                viewModel.saveExpense(id, cat, desc, amt, method, note, ts)
+                            } else {
+                                viewModel.emitMessage("Your role (${activeRole.label}) cannot record expenses.")
+                            }
                         },
-                        onDeleteExpense = { viewModel.deleteExpense(it) }
+                        onDeleteExpense = {
+                            if (activeRole.canManageExpenses) {
+                                viewModel.deleteExpense(it)
+                            } else {
+                                viewModel.emitMessage("Your role (${activeRole.label}) cannot delete expenses.")
+                            }
+                        }
                     )
 
                     MoreSubScreen.SETTINGS -> SettingsScreen(
@@ -402,17 +521,25 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                         taxCategories = taxCategories,
                         taxAuditLogs = taxAuditLogs,
                         onBack = { moreSubScreen = MoreSubScreen.SETTINGS },
-                        onApplyCountry = { viewModel.applyCountryProfile(it) },
+                        onApplyCountry = {
+                            if (activeRole.canManageTax) viewModel.applyCountryProfile(it)
+                            else viewModel.emitMessage("Only the Owner can change tax configuration.")
+                        },
                         onUpdateTaxSettings = { enabled, incl, sys, id, label, title ->
-                            viewModel.updateTaxSettings(enabled, incl, sys, id, label, title)
+                            if (activeRole.canManageTax) viewModel.updateTaxSettings(enabled, incl, sys, id, label, title)
+                            else viewModel.emitMessage("Only the Owner can change tax configuration.")
                         },
                         onUpdateDateAndNumberFormat = { dateFmt, numStyle ->
                             viewModel.updateDateAndNumberFormat(dateFmt, numStyle)
                         },
                         onSaveTaxCategory = { id, cc, name, type, rate, isDef, eff, reason ->
-                            viewModel.saveTaxCategory(id, cc, name, type, rate, isDef, eff, reason)
+                            if (activeRole.canManageTax) viewModel.saveTaxCategory(id, cc, name, type, rate, isDef, eff, reason)
+                            else viewModel.emitMessage("Only the Owner can edit tax rates.")
                         },
-                        onDeleteTaxCategory = { viewModel.deleteTaxCategory(it) },
+                        onDeleteTaxCategory = {
+                            if (activeRole.canManageTax) viewModel.deleteTaxCategory(it)
+                            else viewModel.emitMessage("Only the Owner can delete tax categories.")
+                        },
                         onVerifyAdminPin = { viewModel.verifyPin(it) },
                         onNotify = { viewModel.emitMessage(it) }
                     )
@@ -431,6 +558,77 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                         onDeletePrinter = { viewModel.deletePrinter(it) },
                         onTestPrint = { viewModel.testPrint(context, it) },
                         onNotify = { viewModel.emitMessage(it) }
+                    )
+
+                    MoreSubScreen.CLOUD_ACCOUNT -> CloudAccountScreen(
+                        settings = settings,
+                        user = cloudUser,
+                        authBusy = authBusy,
+                        syncBusy = syncBusy,
+                        isOnline = isOnline,
+                        syncStatus = syncStatus,
+                        lastSyncError = lastSyncError,
+                        pendingSyncCount = pendingSyncCount,
+                        businesses = myBusinesses,
+                        activeRole = activeRole,
+                        onBack = { moreSubScreen = MoreSubScreen.HUB },
+                        onSignInWithGoogle = { cloudViewModel.signInWithGoogle(context) },
+                        onSignOut = { cloudViewModel.signOut(context) },
+                        onCreateBusiness = { n, c, t, en, inc -> cloudViewModel.createBusiness(n, c, t, en, inc) },
+                        onSelectBusiness = { cloudViewModel.selectBusiness(it) },
+                        onJoinWithInvite = { cloudViewModel.acceptInvite(it) },
+                        onSyncNow = { cloudViewModel.syncNow() },
+                        onUploadAll = { cloudViewModel.uploadAllLocalRecords() },
+                        onLeaveCloudMode = { cloudViewModel.leaveCloudMode() },
+                        onOpenTeam = { moreSubScreen = MoreSubScreen.TEAM_ROLES },
+                        onOpenBranches = { moreSubScreen = MoreSubScreen.BRANCHES },
+                        onOpenDevices = { moreSubScreen = MoreSubScreen.DEVICES },
+                        onOpenRemoteMonitor = { moreSubScreen = MoreSubScreen.REMOTE_MONITOR }
+                    )
+
+                    MoreSubScreen.TEAM_ROLES -> TeamAndRolesScreen(
+                        activeRole = activeRole,
+                        currentUid = cloudUser?.uid,
+                        members = cloudMembers,
+                        invites = cloudInvites,
+                        branches = cloudBranches,
+                        lastGeneratedInviteCode = lastInviteCode,
+                        onBack = { moreSubScreen = MoreSubScreen.CLOUD_ACCOUNT },
+                        onInviteEmployee = { email, role, branchIds -> cloudViewModel.inviteEmployee(email, role, branchIds) },
+                        onClearLastInviteCode = { cloudViewModel.clearLastInviteCode() },
+                        onRevokeInvite = { cloudViewModel.revokeInvite(it) },
+                        onUpdateMemberRole = { m, r -> cloudViewModel.updateMemberRole(m, r) },
+                        onUpdateMemberBranches = { m, bIds -> cloudViewModel.updateMemberBranches(m, bIds) },
+                        onSetMemberStatus = { m, s -> cloudViewModel.setMemberStatus(m, s) },
+                        onNotify = { viewModel.emitMessage(it) }
+                    )
+
+                    MoreSubScreen.BRANCHES -> BranchesScreen(
+                        activeRole = activeRole,
+                        activeBranchId = settings.activeCloudBranchId,
+                        branches = cloudBranches,
+                        onBack = { moreSubScreen = MoreSubScreen.CLOUD_ACCOUNT },
+                        onSwitchBranch = { cloudViewModel.switchBranch(it) },
+                        onSaveBranch = { id, name, country, taxId, rate, en, inc, addr, phone, act ->
+                            cloudViewModel.saveBranch(id, name, country, taxId, rate, en, inc, addr, phone, act)
+                        }
+                    )
+
+                    MoreSubScreen.DEVICES -> DeviceManagementScreen(
+                        activeRole = activeRole,
+                        currentDeviceId = settings.cloudDeviceId,
+                        devices = cloudDevices,
+                        onBack = { moreSubScreen = MoreSubScreen.CLOUD_ACCOUNT },
+                        onSetDeviceStatus = { dev, status -> cloudViewModel.setDeviceStatus(dev, status) }
+                    )
+
+                    MoreSubScreen.REMOTE_MONITOR -> RemoteMonitorScreen(
+                        businessName = settings.activeCloudBusinessName.ifBlank { settings.businessName },
+                        defaultCurrency = settings.currencyCode,
+                        isOnline = isOnline,
+                        snapshot = remoteMonitor,
+                        onBack = { moreSubScreen = MoreSubScreen.CLOUD_ACCOUNT },
+                        onSyncNow = { cloudViewModel.syncNow() }
                     )
                 }
             }

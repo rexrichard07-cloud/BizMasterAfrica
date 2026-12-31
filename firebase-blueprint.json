@@ -1,0 +1,301 @@
+{
+  "entities": {
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "Index document under /user_memberships/{userId}/businesses/{businessId} listing businesses owned or joined by the user.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "businessName": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "CASHIER", "ACCOUNTANT", "STOCK_CONTROLLER", "VIEWER"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "branchIds": { "type": "array", "items": { "type": "string" } },
+        "inviteCode": { "type": "string" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "businessName", "role", "status", "branchIds", "joinedAt", "updatedAt"]
+    },
+    "PendingInvite": {
+      "title": "PendingInvite",
+      "description": "Top-level lookup document under /pending_invites/{inviteCode} allowing a verified-email invitee to join a business.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "businessName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["MANAGER", "CASHIER", "ACCOUNTANT", "STOCK_CONTROLLER", "VIEWER"] },
+        "branchIds": { "type": "array", "items": { "type": "string" } },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REVOKED"] },
+        "createdBy": { "type": "string" },
+        "acceptedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "businessName", "email", "role", "branchIds", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Root tenant document under /businesses/{businessId}.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "defaultCountryCode": { "type": "string" },
+        "taxSystem": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "currencyCode", "defaultCountryCode", "taxSystem", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Authorized owner or employee membership under /businesses/{businessId}/members/{memberUid}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "CASHIER", "ACCOUNTANT", "STOCK_CONTROLLER", "VIEWER"] },
+        "branchIds": { "type": "array", "items": { "type": "string" } },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "invitedBy": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "displayName", "role", "branchIds", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "Invite": {
+      "title": "Invite",
+      "description": "Business-scoped invite mirror under /businesses/{businessId}/invites/{inviteCode}.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "businessName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["MANAGER", "CASHIER", "ACCOUNTANT", "STOCK_CONTROLLER", "VIEWER"] },
+        "branchIds": { "type": "array", "items": { "type": "string" } },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REVOKED"] },
+        "createdBy": { "type": "string" },
+        "acceptedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "businessName", "email", "role", "branchIds", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Country-specific business branch under /businesses/{businessId}/branches/{branchId}.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "name": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "countryName": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "taxSystem": { "type": "string" },
+        "taxId": { "type": "string" },
+        "taxIdLabel": { "type": "string" },
+        "invoiceTitle": { "type": "string" },
+        "defaultTaxRatePercent": { "type": "number" },
+        "taxEnabled": { "type": "boolean" },
+        "taxInclusive": { "type": "boolean" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "name", "countryCode", "currencyCode", "taxSystem", "active", "createdAt", "updatedAt"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Authorized device record under /businesses/{businessId}/devices/{deviceId}.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "CASHIER", "ACCOUNTANT", "STOCK_CONTROLLER", "VIEWER"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "userId", "userEmail", "deviceName", "platform", "appVersion", "role", "status", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "CloudProduct": {
+      "title": "CloudProduct",
+      "description": "Synced inventory item under /businesses/{businessId}/products/{productId}.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "category": { "type": "string" },
+        "buyingPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "quantity": { "type": "integer" },
+        "lowStockThreshold": { "type": "integer" },
+        "unit": { "type": "string" },
+        "notes": { "type": "string" },
+        "taxRatePercent": { "type": "number" },
+        "localId": { "type": "integer" },
+        "deviceId": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "branchId", "name", "buyingPrice", "sellingPrice", "quantity", "lowStockThreshold", "deviceId", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "CloudSale": {
+      "title": "CloudSale",
+      "description": "Immutable synced sale ledger record under /businesses/{businessId}/sales/{idempotencyKey}.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "receiptNumber": { "type": "string" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "changeGiven": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "paymentReference": { "type": "string" },
+        "customerName": { "type": "string" },
+        "cashierName": { "type": "string" },
+        "cashierUid": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "taxType": { "type": "string" },
+        "taxInclusive": { "type": "boolean" },
+        "taxableAmount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "taxBreakdownJson": { "type": "string" },
+        "itemCount": { "type": "integer" },
+        "idempotencyKey": { "type": "string" },
+        "saleTimestampMs": { "type": "integer" },
+        "deviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "branchId", "receiptNumber", "totalAmount", "totalCost", "paymentMethod", "cashierUid", "countryCode", "currencyCode", "idempotencyKey", "deviceId", "createdAt", "updatedAt"]
+    },
+    "CloudCustomer": {
+      "title": "CloudCustomer",
+      "description": "Synced customer & credit balance under /businesses/{businessId}/customers/{customerId}.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "creditLimit": { "type": "number" },
+        "balance": { "type": "number" },
+        "notes": { "type": "string" },
+        "localId": { "type": "integer" },
+        "deviceId": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "branchId", "name", "creditLimit", "balance", "deviceId", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "CloudExpense": {
+      "title": "CloudExpense",
+      "description": "Synced expense record under /businesses/{businessId}/expenses/{expenseId}.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "note": { "type": "string" },
+        "expenseTimestampMs": { "type": "integer" },
+        "localId": { "type": "integer" },
+        "deviceId": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "branchId", "category", "description", "amount", "paymentMethod", "deviceId", "recordedByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable activity audit trail under /businesses/{businessId}/audit_logs/{logId}.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "action": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "actorUid", "actorName", "action", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/user_memberships/{userId}/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "Per-user list of accessible businesses."
+    },
+    "/pending_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/PendingInvite" },
+      "description": "Invite lookup document verified against caller's Google verified email."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Root business tenant document."
+    },
+    "/businesses/{businessId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Business team members and assigned roles."
+    },
+    "/businesses/{businessId}/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/Invite" },
+      "description": "Owner-visible invite history and status."
+    },
+    "/businesses/{businessId}/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Multi-country branches with country-specific currency and tax config."
+    },
+    "/businesses/{businessId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Authorized devices with instant owner revocation."
+    },
+    "/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/CloudProduct" },
+      "description": "Synced branch product stock records."
+    },
+    "/businesses/{businessId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/CloudSale" },
+      "description": "Immutable synced sales ledger keyed by idempotency key."
+    },
+    "/businesses/{businessId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CloudCustomer" },
+      "description": "Synced customer profiles and debt balances."
+    },
+    "/businesses/{businessId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/CloudExpense" },
+      "description": "Synced branch expenses."
+    },
+    "/businesses/{businessId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only security and operations audit log."
+    }
+  }
+}

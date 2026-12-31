@@ -13,6 +13,10 @@ workflows:
           if [ ! -f "$CM_BUILD_DIR/.env" ] && [ -f "$CM_BUILD_DIR/.env.example" ]; then
             cp "$CM_BUILD_DIR/.env.example" "$CM_BUILD_DIR/.env"
           fi
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            (printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "$CM_BUILD_DIR/app/google-services.json") 2>/dev/null || \
+            (printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -D > "$CM_BUILD_DIR/app/google-services.json")
+          fi
       - name: Prepare debug keystore
         script: |
           if [ ! -f "$CM_BUILD_DIR/debug.keystore" ]; then
@@ -53,6 +57,10 @@ workflows:
           echo "sdk.dir=$SDK_DIR" > "$CM_BUILD_DIR/local.properties"
           if [ ! -f "$CM_BUILD_DIR/.env" ] && [ -f "$CM_BUILD_DIR/.env.example" ]; then
             cp "$CM_BUILD_DIR/.env.example" "$CM_BUILD_DIR/.env"
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            (printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "$CM_BUILD_DIR/app/google-services.json") 2>/dev/null || \
+            (printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -D > "$CM_BUILD_DIR/app/google-services.json")
           fi
           if [ -n "$CM_KEYSTORE" ]; then
             (printf '%s' "$CM_KEYSTORE" | base64 -d > "$CM_BUILD_DIR/my-upload-key.jks") 2>/dev/null || \

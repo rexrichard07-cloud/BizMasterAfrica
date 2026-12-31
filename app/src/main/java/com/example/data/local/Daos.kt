@@ -20,6 +20,12 @@ interface ProductDao {
     @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
     suspend fun getProductById(id: Long): ProductEntity?
 
+    @Query("SELECT * FROM products WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun getProductByRemoteId(remoteId: String): ProductEntity?
+
+    @Query("UPDATE products SET remoteId = :remoteId WHERE id = :id")
+    suspend fun updateRemoteId(id: Long, remoteId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProduct(product: ProductEntity): Long
 
@@ -67,6 +73,12 @@ interface CustomerDao {
 
     @Query("SELECT * FROM customers WHERE id = :id LIMIT 1")
     suspend fun getCustomerById(id: Long): CustomerEntity?
+
+    @Query("SELECT * FROM customers WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun getCustomerByRemoteId(remoteId: String): CustomerEntity?
+
+    @Query("UPDATE customers SET remoteId = :remoteId WHERE id = :id")
+    suspend fun updateRemoteId(id: Long, remoteId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCustomer(customer: CustomerEntity): Long
@@ -127,6 +139,13 @@ interface SaleDao {
     @Query("SELECT * FROM sales WHERE idempotencyKey = :key LIMIT 1")
     suspend fun getSaleByIdempotencyKey(key: String): SaleEntity?
 
+    @Transaction
+    @Query("SELECT * FROM sales WHERE id = :saleId LIMIT 1")
+    suspend fun getSaleWithItemsById(saleId: Long): SaleWithItems?
+
+    @Query("UPDATE sales SET remoteId = :remoteId WHERE id = :saleId")
+    suspend fun updateRemoteId(saleId: Long, remoteId: String)
+
     @Query("UPDATE sales SET reprintCount = reprintCount + 1 WHERE id = :saleId")
     suspend fun incrementReprintCount(saleId: Long)
 
@@ -156,6 +175,15 @@ interface ExpenseDao {
 
     @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
     suspend fun getAllExpensesOnce(): List<ExpenseEntity>
+
+    @Query("SELECT * FROM expenses WHERE id = :id LIMIT 1")
+    suspend fun getExpenseById(id: Long): ExpenseEntity?
+
+    @Query("SELECT * FROM expenses WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun getExpenseByRemoteId(remoteId: String): ExpenseEntity?
+
+    @Query("UPDATE expenses SET remoteId = :remoteId WHERE id = :id")
+    suspend fun updateRemoteId(id: Long, remoteId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExpense(expense: ExpenseEntity): Long
@@ -207,6 +235,21 @@ interface SyncOutboxDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun enqueue(item: SyncOutboxEntity): Long
+
+    @Query("SELECT * FROM sync_outbox WHERE synced = 0 AND attempts < :maxAttempts ORDER BY attempts ASC, createdAt ASC LIMIT 50")
+    suspend fun getPendingOutbox(maxAttempts: Int = 10): List<SyncOutboxEntity>
+
+    @Query("SELECT entityId FROM sync_outbox WHERE synced = 0 AND entityType = :entityType")
+    suspend fun getPendingEntityIdsForType(entityType: String): List<Long>
+
+    @Query("UPDATE sync_outbox SET attempts = 0 WHERE synced = 0 AND attempts >= 10")
+    suspend fun resetExhaustedAttempts()
+
+    @Query("UPDATE sync_outbox SET synced = 1, lastError = '' WHERE id = :id")
+    suspend fun markSynced(id: Long)
+
+    @Query("UPDATE sync_outbox SET attempts = attempts + 1, lastError = :error WHERE id = :id")
+    suspend fun markFailed(id: Long, error: String)
 
     @Query("DELETE FROM sync_outbox WHERE synced = 1")
     suspend fun clearSynced()
