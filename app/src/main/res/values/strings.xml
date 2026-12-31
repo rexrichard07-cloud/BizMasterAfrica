@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">BizMaster Africa</string>
+    <string name="offline_saved_locally">Offline · Local</string>
+    <string name="online_saved_locally">Online · Local</string>
+</resources>

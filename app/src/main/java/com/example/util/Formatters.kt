@@ -1,0 +1,165 @@
+package com.example.util
+
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+object CurrencyConfig {
+    val supportedCurrencies = listOf(
+        CurrencyOption("MWK", "MK", "Malawi Kwacha", 0),
+        CurrencyOption("USD", "$", "US Dollar", 2),
+        CurrencyOption("ZAR", "R", "South African Rand", 2),
+        CurrencyOption("ZMW", "ZK", "Zambian Kwacha", 2),
+        CurrencyOption("TZS", "TSh", "Tanzanian Shilling", 0),
+        CurrencyOption("KES", "KSh", "Kenyan Shilling", 0),
+        CurrencyOption("EUR", "€", "Euro", 2),
+        CurrencyOption("GBP", "£", "British Pound", 2)
+    )
+
+    fun get(code: String): CurrencyOption {
+        return supportedCurrencies.firstOrNull { it.code == code } ?: supportedCurrencies.first()
+    }
+}
+
+data class CurrencyOption(
+    val code: String,
+    val symbol: String,
+    val name: String,
+    val decimals: Int
+)
+
+object Formatters {
+    fun formatMoney(amount: Double, currencyCode: String = "MWK"): String {
+        val option = CurrencyConfig.get(currencyCode)
+        val symbols = DecimalFormatSymbols(Locale.US).apply {
+            groupingSeparator = ','
+            decimalSeparator = '.'
+        }
+        val pattern = if (option.decimals == 0 || (amount % 1.0 == 0.0 && option.code == "MWK")) {
+            "#,##0"
+        } else {
+            "#,##0.00"
+        }
+        val df = DecimalFormat(pattern, symbols)
+        val absVal = kotlin.math.abs(amount)
+        val prefix = if (amount < -0.004) "-" else ""
+        return "$prefix${option.symbol} ${df.format(absVal)}"
+    }
+
+    fun formatCompactMoney(amount: Double, currencyCode: String = "MWK"): String {
+        val option = CurrencyConfig.get(currencyCode)
+        val abs = kotlin.math.abs(amount)
+        val sign = if (amount < 0) "-" else ""
+        return when {
+            abs >= 1_000_000 -> "${sign}${option.symbol} ${String.format(Locale.US, "%.1fM", abs / 1_000_000.0)}"
+            abs >= 10_000 -> "${sign}${option.symbol} ${String.format(Locale.US, "%.0fK", abs / 1_000.0)}"
+            else -> formatMoney(amount, currencyCode)
+        }
+    }
+
+    fun formatDate(timestamp: Long): String {
+        val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+        return sdf.format(Date(timestamp))
+    }
+
+    fun formatShortDate(timestamp: Long): String {
+        val sdf = SimpleDateFormat("dd MMM", Locale.getDefault())
+        return sdf.format(Date(timestamp))
+    }
+
+    fun formatDayLabel(timestamp: Long): String {
+        val sdf = SimpleDateFormat("EEE", Locale.getDefault())
+        return sdf.format(Date(timestamp))
+    }
+
+    fun formatMonthLabel(timestamp: Long): String {
+        val sdf = SimpleDateFormat("MMM", Locale.getDefault())
+        return sdf.format(Date(timestamp))
+    }
+
+    fun formatDateTime(timestamp: Long): String {
+        val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+        return sdf.format(Date(timestamp))
+    }
+
+    fun formatFileTimestamp(timestamp: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US)
+        return sdf.format(Date(timestamp))
+    }
+
+    fun startOfDay(timestamp: Long = System.currentTimeMillis()): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = timestamp
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun endOfDay(timestamp: Long = System.currentTimeMillis()): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = timestamp
+        cal.set(Calendar.HOUR_OF_DAY, 23)
+        cal.set(Calendar.MINUTE, 59)
+        cal.set(Calendar.SECOND, 59)
+        cal.set(Calendar.MILLISECOND, 999)
+        return cal.timeInMillis
+    }
+
+    fun daysAgoStart(daysAgo: Int): Long {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -daysAgo)
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun startOfMonth(): Long {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun parseDoubleSafe(raw: String): Double? {
+        val cleaned = raw.trim().replace(",", "")
+        return cleaned.toDoubleOrNull()
+    }
+
+    fun parseIntSafe(raw: String): Int? {
+        val cleaned = raw.trim().replace(",", "")
+        return cleaned.toIntOrNull()
+    }
+}
+
+object PinSecurity {
+    private val random = SecureRandom()
+
+    fun generateSalt(): String {
+        val bytes = ByteArray(16)
+        random.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun hashPin(pin: String, salt: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val input = "$salt:$pin".toByteArray(Charsets.UTF_8)
+        return digest.digest(input).joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyPin(pin: String, salt: String, expectedHash: String): Boolean {
+        if (salt.isBlank() || expectedHash.isBlank()) return false
+        return hashPin(pin, salt) == expectedHash
+    }
+}

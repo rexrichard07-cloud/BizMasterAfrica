@@ -1,0 +1,6 @@
+{
+  "name": "BizMaster Africa",
+  "description": "Offline-first business management, inventory, POS sales, customer credit, expenses, and financial reporting for small businesses across Malawi and Africa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
