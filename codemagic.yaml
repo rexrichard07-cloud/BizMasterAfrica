@@ -1,0 +1,63 @@
+workflows:
+  bizmaster-android-debug:
+    name: BizMaster Africa Debug APK
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 21
+    scripts:
+      - name: Configure Android SDK and environment
+        script: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/local.properties"
+          if [ ! -f "$CM_BUILD_DIR/.env" ] && [ -f "$CM_BUILD_DIR/.env.example" ]; then
+            cp "$CM_BUILD_DIR/.env.example" "$CM_BUILD_DIR/.env"
+          fi
+      - name: Prepare debug keystore
+        script: |
+          if [ ! -f "$CM_BUILD_DIR/debug.keystore" ]; then
+            if [ -f "$CM_BUILD_DIR/debug.keystore.base64" ]; then
+              base64 -d "$CM_BUILD_DIR/debug.keystore.base64" > "$CM_BUILD_DIR/debug.keystore"
+            else
+              keytool -genkeypair -v \
+                -keystore "$CM_BUILD_DIR/debug.keystore" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+      - name: Build Debug APK
+        script: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+    artifacts:
+      - app/build/outputs/apk/debug/*.apk
+
+  bizmaster-android-release:
+    name: BizMaster Africa Release APK & AAB
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 21
+      # Optional: Add a Codemagic environment variable group containing:
+      # STORE_PASSWORD, KEY_PASSWORD, and optionally CM_KEYSTORE (base64 upload keystore)
+    scripts:
+      - name: Configure Android SDK and environment
+        script: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/local.properties"
+          if [ ! -f "$CM_BUILD_DIR/.env" ] && [ -f "$CM_BUILD_DIR/.env.example" ]; then
+            cp "$CM_BUILD_DIR/.env.example" "$CM_BUILD_DIR/.env"
+          fi
+          if [ -n "$CM_KEYSTORE" ]; then
+            echo "$CM_KEYSTORE" | base64 -d > "$CM_BUILD_DIR/my-upload-key.jks"
+          fi
+      - name: Build Release APK and AAB
+        script: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+    artifacts:
+      - app/build/outputs/apk/release/*.apk
+      - app/build/outputs/bundle/release/*.aab
