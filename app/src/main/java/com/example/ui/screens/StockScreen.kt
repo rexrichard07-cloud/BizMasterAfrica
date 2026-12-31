@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.ProductEntity
 import com.example.data.local.StockMovementEntity
+import com.example.data.local.TaxCategoryEntity
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.NavyHeader
@@ -116,10 +117,12 @@ fun StockScreen(
     movements: List<StockMovementEntity>,
     currencyCode: String,
     strings: AppStrings,
+    taxCategories: List<TaxCategoryEntity> = emptyList(),
+    countryCode: String = "MW",
     openAddOnLaunch: Boolean = false,
     filterLowStockOnLaunch: Boolean = false,
     onConsumeLaunchFlags: () -> Unit = {},
-    onSaveProduct: (Long, String, String, String, Double, Double, Int, Int, String, String?, String) -> Unit,
+    onSaveProduct: (Long, String, String, String, Double, Double, Int, Int, String, String?, String, Long?) -> Unit,
     onAdjustStock: (Long, Int, String, String) -> Unit,
     onDeleteProduct: (ProductEntity) -> Unit
 ) {
@@ -140,6 +143,10 @@ fun StockScreen(
     val totalValueCost = products.sumOf { it.buyingPrice * it.quantity }
     val totalValueSell = products.sumOf { it.sellingPrice * it.quantity }
     val lowStockCount = products.count { it.quantity <= it.lowStockThreshold }
+    val countryTaxCategories = remember(taxCategories, countryCode) {
+        taxCategories.filter { it.countryCode == countryCode }
+    }
+    val taxCatMap = remember(taxCategories) { taxCategories.associateBy { it.id } }
 
     val categories = remember(products) {
         val dynamic = products.map { it.category }.distinct().sorted()
@@ -315,6 +322,7 @@ fun StockScreen(
                         ProductStockCard(
                             product = product,
                             currencyCode = currencyCode,
+                            taxCategory = product.taxCategoryId?.let { taxCatMap[it] },
                             onEdit = {
                                 editingProduct = product
                                 showProductForm = true
@@ -332,9 +340,10 @@ fun StockScreen(
         ProductFormDialog(
             initial = editingProduct,
             currencyCode = currencyCode,
+            taxCategories = countryTaxCategories,
             onDismiss = { showProductForm = false },
-            onSave = { name, sku, category, buy, sell, qty, lowThreshold, unit, imagePath, notes ->
-                onSaveProduct(editingProduct?.id ?: 0L, name, sku, category, buy, sell, qty, lowThreshold, unit, imagePath, notes)
+            onSave = { name, sku, category, buy, sell, qty, lowThreshold, unit, imagePath, notes, taxCatId ->
+                onSaveProduct(editingProduct?.id ?: 0L, name, sku, category, buy, sell, qty, lowThreshold, unit, imagePath, notes, taxCatId)
                 showProductForm = false
             }
         )
@@ -376,6 +385,7 @@ fun StockScreen(
 private fun ProductStockCard(
     product: ProductEntity,
     currencyCode: String,
+    taxCategory: TaxCategoryEntity? = null,
     onEdit: () -> Unit,
     onAdjust: () -> Unit,
     onDelete: () -> Unit
@@ -459,6 +469,13 @@ private fun ProductStockCard(
                                 else -> EmeraldContainer
                             }
                         )
+                        if (taxCategory != null) {
+                            StatusBadge(
+                                text = "${taxCategory.name} ${Formatters.formatRate(taxCategory.ratePercent)}",
+                                color = NavyPrimary,
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer
+                            )
+                        }
                     }
                 }
             }
@@ -520,8 +537,9 @@ private fun ProductStockCard(
 private fun ProductFormDialog(
     initial: ProductEntity?,
     currencyCode: String,
+    taxCategories: List<TaxCategoryEntity> = emptyList(),
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Double, Double, Int, Int, String, String?, String) -> Unit
+    onSave: (String, String, String, Double, Double, Int, Int, String, String?, String, Long?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -530,6 +548,8 @@ private fun ProductFormDialog(
     var sku by remember { mutableStateOf(initial?.sku ?: "") }
     var category by remember { mutableStateOf(initial?.category ?: "Groceries") }
     var categoryExpanded by remember { mutableStateOf(false) }
+    var taxCatId by remember { mutableStateOf(initial?.taxCategoryId) }
+    var taxExpanded by remember { mutableStateOf(false) }
     var buyingPrice by remember { mutableStateOf(initial?.buyingPrice?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var sellingPrice by remember { mutableStateOf(initial?.sellingPrice?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var quantity by remember { mutableStateOf(initial?.quantity?.toString() ?: "") }
@@ -708,6 +728,47 @@ private fun ProductFormDialog(
                     )
                 }
 
+                if (taxCategories.isNotEmpty()) {
+                    val selectedTax = taxCategories.firstOrNull { it.id == taxCatId }
+                    ExposedDropdownMenuBox(
+                        expanded = taxExpanded,
+                        onExpandedChange = { taxExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedTax?.let { "${it.name} (${Formatters.formatRate(it.ratePercent)})" }
+                                ?: "Country Default",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Tax Category") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = taxExpanded) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = taxExpanded,
+                            onDismissRequest = { taxExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Use Country Default") },
+                                onClick = {
+                                    taxCatId = null
+                                    taxExpanded = false
+                                }
+                            )
+                            taxCategories.forEach { tc ->
+                                DropdownMenuItem(
+                                    text = { Text("${tc.name} (${Formatters.formatRate(tc.ratePercent)})") },
+                                    onClick = {
+                                        taxCatId = tc.id
+                                        taxExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -733,7 +794,7 @@ private fun ProductFormDialog(
                         buy == null || buy < 0 -> error = "Enter valid buying price"
                         sell == null || sell < 0 -> error = "Enter valid selling price"
                         qty == null || qty < 0 -> error = "Enter valid quantity"
-                        else -> onSave(name, sku, category, buy, sell, qty, low, unit, imagePath, notes)
+                        else -> onSave(name, sku, category, buy, sell, qty, low, unit, imagePath, notes, taxCatId)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),

@@ -63,6 +63,7 @@ import com.example.ui.components.KpiCard
 import com.example.ui.components.NavyHeader
 import com.example.ui.components.SalesBarChart
 import com.example.ui.components.StatusBadge
+import com.example.data.preferences.BusinessSettings
 import com.example.ui.i18n.AppStrings
 import com.example.ui.state.ReportRange
 import com.example.ui.theme.AmberContainer
@@ -83,6 +84,7 @@ fun ReportsScreen(
     selectedRange: ReportRange,
     currencyCode: String,
     strings: AppStrings,
+    settings: BusinessSettings = BusinessSettings(currencyCode = currencyCode),
     onSelectRange: (ReportRange) -> Unit,
     onSetCustomRange: (Long, Long) -> Unit,
     onBuildPdfBytes: () -> ByteArray,
@@ -286,10 +288,67 @@ fun ReportsScreen(
                         )
                         ReportRow(
                             "Outstanding Customer Debts",
-                            Formatters.formatMoney(report.outstandingDebts, currencyCode),
+                            Formatters.formatMoney(report.outstandingDebts, currencyCode, settings.numberFormatStyle),
                             AmberWarning,
                             bold = true
                         )
+                    }
+                }
+            }
+
+            // Tax Summary Card
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(strings.taxSummary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = NavyPrimary)
+                            StatusBadge(
+                                text = "${settings.countryName} · ${settings.taxSystem}",
+                                color = NavyPrimary,
+                                containerColor = NavyContainer
+                            )
+                        }
+                        if (settings.taxId.isNotBlank()) {
+                            Text(
+                                "${settings.taxIdLabel}: ${settings.taxId}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        ReportRow(
+                            strings.taxableAmount,
+                            Formatters.formatMoney(report.totalTaxableAmount, currencyCode, settings.numberFormatStyle)
+                        )
+                        ReportRow(
+                            "Total ${settings.taxSystem} Collected",
+                            Formatters.formatMoney(report.totalTaxCollected, currencyCode, settings.numberFormatStyle),
+                            NavyPrimary,
+                            bold = true
+                        )
+                        if (report.taxBreakdown.isNotEmpty()) {
+                            HorizontalDivider()
+                            report.taxBreakdown.forEach { tb ->
+                                ReportRow(
+                                    "${tb.categoryName} (${Formatters.formatRate(tb.ratePercent)})",
+                                    Formatters.formatMoney(tb.taxAmount, currencyCode, settings.numberFormatStyle)
+                                )
+                            }
+                        } else {
+                            Text(
+                                if (settings.taxEnabled) "No taxable sales recorded in this period."
+                                else "Tax calculations are currently off. Configure them under Settings → Country & Tax Settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

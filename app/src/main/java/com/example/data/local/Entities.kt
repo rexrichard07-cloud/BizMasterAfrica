@@ -21,6 +21,7 @@ data class ProductEntity(
     val unit: String = "pcs",
     val imagePath: String? = null,
     val notes: String = "",
+    val taxCategoryId: Long? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -65,7 +66,7 @@ data class CustomerEntity(
 
 @Entity(
     tableName = "sales",
-    indices = [Index("customerId"), Index("timestamp")]
+    indices = [Index("customerId"), Index("timestamp"), Index(value = ["idempotencyKey"], unique = true)]
 )
 data class SaleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -84,6 +85,16 @@ data class SaleEntity(
     val customerName: String? = null,
     val cashierName: String = "Owner",
     val note: String = "",
+    val countryCode: String = "MW",
+    val taxType: String = "VAT",
+    val taxInclusive: Boolean = true,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val taxBreakdownJson: String = "[]",
+    val fiscalStatus: String = "NOT_CONFIGURED", // NOT_CONFIGURED, PENDING, SUBMITTED, FAILED
+    val fiscalReference: String = "",
+    val idempotencyKey: String? = null,
+    val reprintCount: Int = 0,
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -108,7 +119,10 @@ data class SaleItemEntity(
     val quantity: Int,
     val buyingPrice: Double,
     val sellingPrice: Double,
-    val lineTotal: Double
+    val lineTotal: Double,
+    val taxCategoryName: String = "",
+    val taxRatePercent: Double = 0.0,
+    val taxAmount: Double = 0.0
 )
 
 data class SaleWithItems(
@@ -170,13 +184,69 @@ data class EmployeeEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "sync_outbox")
+@Entity(
+    tableName = "sync_outbox",
+    indices = [Index(value = ["idempotencyKey"], unique = true)]
+)
 data class SyncOutboxEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val entityType: String, // PRODUCT, SALE, CUSTOMER, DEBT, EXPENSE, EMPLOYEE
+    val entityType: String, // PRODUCT, SALE, CUSTOMER, DEBT, EXPENSE, EMPLOYEE, TAX_CATEGORY
     val entityId: Long,
     val action: String, // CREATE, UPDATE, DELETE
     val payloadSummary: String,
+    val idempotencyKey: String? = null,
+    val attempts: Int = 0,
+    val lastError: String = "",
     val synced: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "tax_categories")
+data class TaxCategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val countryCode: String,
+    val name: String,
+    val taxType: String = "VAT", // VAT, GST, SALES_TAX, EXEMPT, ZERO_RATED, CUSTOM
+    val ratePercent: Double = 0.0, // Always starts 0.0 until verified by administrator
+    val isDefault: Boolean = false,
+    val isActive: Boolean = true,
+    val effectiveFrom: Long = System.currentTimeMillis(),
+    val updatedBy: String = "Admin",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "tax_audit_logs")
+data class TaxAuditLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val countryCode: String,
+    val taxCategoryName: String,
+    val previousRate: Double,
+    val newRate: Double,
+    val effectiveDate: Long,
+    val changedBy: String,
+    val reason: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "saved_printers")
+data class SavedPrinterEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val connectionType: String, // BLUETOOTH, USB, WIFI, ANDROID_PRINT
+    val address: String, // MAC address, IP:port, USB device name, or "system"
+    val paperWidthMm: Int = 58, // 58 or 80
+    val isDefault: Boolean = false,
+    val lastConnectedAt: Long = 0L
+)
+
+@Entity(tableName = "print_jobs")
+data class PrintJobEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val saleId: Long?,
+    val receiptNumber: String,
+    val printerName: String,
+    val paperWidthMm: Int,
+    val status: String, // PRINTED, FAILED, QUEUED
+    val errorMessage: String = "",
+    val timestamp: Long = System.currentTimeMillis()
 )

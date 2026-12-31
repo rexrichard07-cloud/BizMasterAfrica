@@ -6,18 +6,26 @@ import com.example.data.local.CustomerEntity
 import com.example.data.local.DebtTransactionEntity
 import com.example.data.local.EmployeeEntity
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.PrintJobEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleItemEntity
 import com.example.data.local.SaleWithItems
+import com.example.data.local.SavedPrinterEntity
 import com.example.data.local.StockMovementEntity
 import com.example.data.local.SyncOutboxEntity
+import com.example.data.local.TaxAuditLogEntity
+import com.example.data.local.TaxCategoryEntity
+import com.example.data.tax.CountryProfile
+import com.example.data.tax.TaxCalculator
+import com.example.data.tax.TaxableLineInput
 import com.example.util.Formatters
 import com.example.util.PinSecurity
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.UUID
 
 data class CartItemDraft(
     val product: ProductEntity,
@@ -33,6 +41,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
     private val expenseDao = db.expenseDao()
     private val employeeDao = db.employeeDao()
     private val syncOutboxDao = db.syncOutboxDao()
+    private val taxDao = db.taxDao()
+    private val printerDao = db.printerDao()
 
     val products: Flow<List<ProductEntity>> = productDao.observeAllProducts()
     val stockMovements: Flow<List<StockMovementEntity>> = stockMovementDao.observeAllMovements()
@@ -43,6 +53,10 @@ class BusinessRepository(private val db: BizMasterDatabase) {
     val employees: Flow<List<EmployeeEntity>> = employeeDao.observeAllEmployees()
     val syncOutbox: Flow<List<SyncOutboxEntity>> = syncOutboxDao.observeOutbox()
     val pendingSyncCount: Flow<Int> = syncOutboxDao.observePendingCount()
+    val taxCategories: Flow<List<TaxCategoryEntity>> = taxDao.observeAllCategories()
+    val taxAuditLogs: Flow<List<TaxAuditLogEntity>> = taxDao.observeAuditLogs()
+    val savedPrinters: Flow<List<SavedPrinterEntity>> = printerDao.observePrinters()
+    val printJobs: Flow<List<PrintJobEntity>> = printerDao.observePrintJobs()
 
     // region Products & Stock
     suspend fun saveProduct(
@@ -56,7 +70,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         lowStockThreshold: Int,
         unit: String,
         imagePath: String?,
-        notes: String
+        notes: String,
+        taxCategoryId: Long? = null
     ): Long = db.withTransaction {
         val now = System.currentTimeMillis()
         if (id == 0L) {
@@ -72,6 +87,7 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     unit = unit.trim().ifBlank { "pcs" },
                     imagePath = imagePath,
                     notes = notes.trim(),
+                    taxCategoryId = taxCategoryId,
                     createdAt = now,
                     updatedAt = now
                 )
@@ -95,7 +111,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     entityType = "PRODUCT",
                     entityId = newId,
                     action = "CREATE",
-                    payloadSummary = "Added product: ${name.trim()}"
+                    payloadSummary = "Added product: ${name.trim()}",
+                    idempotencyKey = UUID.randomUUID().toString()
                 )
             )
             newId
@@ -116,6 +133,7 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     unit = unit.trim().ifBlank { "pcs" },
                     imagePath = imagePath,
                     notes = notes.trim(),
+                    taxCategoryId = taxCategoryId,
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now
                 )
@@ -139,7 +157,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     entityType = "PRODUCT",
                     entityId = id,
                     action = "UPDATE",
-                    payloadSummary = "Updated product: ${name.trim()}"
+                    payloadSummary = "Updated product: ${name.trim()}",
+                    idempotencyKey = UUID.randomUUID().toString()
                 )
             )
             id
@@ -175,7 +194,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 entityType = "PRODUCT",
                 entityId = product.id,
                 action = "UPDATE",
-                payloadSummary = "Stock ${if (actualDelta > 0) "+" else ""}$actualDelta: ${product.name}"
+                payloadSummary = "Stock ${if (actualDelta > 0) "+" else ""}$actualDelta: ${product.name}",
+                idempotencyKey = UUID.randomUUID().toString()
             )
         )
     }
@@ -187,13 +207,193 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 entityType = "PRODUCT",
                 entityId = product.id,
                 action = "DELETE",
-                payloadSummary = "Deleted product: ${product.name}"
+                payloadSummary = "Deleted product: ${product.name}",
+                idempotencyKey = UUID.randomUUID().toString()
             )
         )
     }
     // endregion
 
-    // region Sales POS
+    // region Tax Management
+    suspend fun ensureCountryTaxCategories(profile: CountryProfile) = db.withTransaction {
+        val existing = taxDao.getCategoriesForCountryOnce(profile.code)
+        if (existing.isEmpty()) {
+            val now = System.currentTimeMillis()
+            profile.defaultCategories.forEachIndexed { index, catName ->
+                val type = when {
+                    catName.contains("Exempt", ignoreCase = true) || catName.contains("Isento", ignoreCase = true) -> "EXEMPT"
+                    catName.contains("Zero", ignoreCase = true) -> "ZERO_RATED"
+                    else -> profile.taxSystem
+                }
+                taxDao.insertCategory(
+                    TaxCategoryEntity(
+                        countryCode = profile.code,
+                        name = catName,
+                        taxType = type,
+                        ratePercent = 0.0, // Never invent tax rates — admin enters verified statutory rate
+                        isDefault = index == 0,
+                        isActive = true,
+                        effectiveFrom = now,
+                        updatedBy = "System Setup",
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun saveTaxCategory(
+        id: Long = 0,
+        countryCode: String,
+        name: String,
+        taxType: String,
+        ratePercent: Double,
+        isDefault: Boolean,
+        effectiveFrom: Long,
+        changedBy: String,
+        reason: String
+    ): Long = db.withTransaction {
+        val now = System.currentTimeMillis()
+        if (isDefault) taxDao.clearDefaultForCountry(countryCode)
+        val safeRate = ratePercent.coerceIn(0.0, 100.0)
+        if (id == 0L) {
+            val newId = taxDao.insertCategory(
+                TaxCategoryEntity(
+                    countryCode = countryCode,
+                    name = name.trim(),
+                    taxType = taxType,
+                    ratePercent = safeRate,
+                    isDefault = isDefault,
+                    isActive = true,
+                    effectiveFrom = effectiveFrom,
+                    updatedBy = changedBy.ifBlank { "Admin" },
+                    updatedAt = now
+                )
+            )
+            taxDao.insertAuditLog(
+                TaxAuditLogEntity(
+                    countryCode = countryCode,
+                    taxCategoryName = name.trim(),
+                    previousRate = 0.0,
+                    newRate = safeRate,
+                    effectiveDate = effectiveFrom,
+                    changedBy = changedBy.ifBlank { "Admin" },
+                    reason = reason.ifBlank { "Created tax category" },
+                    timestamp = now
+                )
+            )
+            syncOutboxDao.enqueue(
+                SyncOutboxEntity(
+                    entityType = "TAX_CATEGORY",
+                    entityId = newId,
+                    action = "CREATE",
+                    payloadSummary = "Tax $name ($safeRate%) for $countryCode",
+                    idempotencyKey = UUID.randomUUID().toString()
+                )
+            )
+            newId
+        } else {
+            val existing = taxDao.getCategoryById(id)
+            val prevRate = existing?.ratePercent ?: 0.0
+            taxDao.updateCategory(
+                TaxCategoryEntity(
+                    id = id,
+                    countryCode = countryCode,
+                    name = name.trim(),
+                    taxType = taxType,
+                    ratePercent = safeRate,
+                    isDefault = isDefault,
+                    isActive = existing?.isActive ?: true,
+                    effectiveFrom = effectiveFrom,
+                    updatedBy = changedBy.ifBlank { "Admin" },
+                    updatedAt = now
+                )
+            )
+            taxDao.insertAuditLog(
+                TaxAuditLogEntity(
+                    countryCode = countryCode,
+                    taxCategoryName = name.trim(),
+                    previousRate = prevRate,
+                    newRate = safeRate,
+                    effectiveDate = effectiveFrom,
+                    changedBy = changedBy.ifBlank { "Admin" },
+                    reason = reason.ifBlank { "Updated tax rate" },
+                    timestamp = now
+                )
+            )
+            syncOutboxDao.enqueue(
+                SyncOutboxEntity(
+                    entityType = "TAX_CATEGORY",
+                    entityId = id,
+                    action = "UPDATE",
+                    payloadSummary = "Updated tax $name: $prevRate% -> $safeRate%",
+                    idempotencyKey = UUID.randomUUID().toString()
+                )
+            )
+            id
+        }
+    }
+
+    suspend fun deleteTaxCategory(category: TaxCategoryEntity) {
+        taxDao.deleteCategory(category)
+    }
+    // endregion
+
+    // region Printers & Print Jobs
+    suspend fun savePrinter(printer: SavedPrinterEntity): Long = db.withTransaction {
+        if (printer.isDefault) printerDao.clearDefaultPrinter()
+        val existing = if (printer.id == 0L) printerDao.findByAddress(printer.address) else null
+        if (existing != null) {
+            val updated = existing.copy(
+                name = printer.name,
+                connectionType = printer.connectionType,
+                paperWidthMm = printer.paperWidthMm,
+                isDefault = printer.isDefault || existing.isDefault,
+                lastConnectedAt = System.currentTimeMillis()
+            )
+            printerDao.updatePrinter(updated)
+            existing.id
+        } else {
+            printerDao.insertPrinter(printer)
+        }
+    }
+
+    suspend fun setDefaultPrinter(printerId: Long) = db.withTransaction {
+        printerDao.clearDefaultPrinter()
+        printerDao.markDefaultPrinter(printerId)
+    }
+
+    suspend fun deletePrinter(printer: SavedPrinterEntity) {
+        printerDao.deletePrinter(printer)
+    }
+
+    suspend fun logPrintJob(
+        saleId: Long?,
+        receiptNumber: String,
+        printerName: String,
+        paperWidthMm: Int,
+        status: String,
+        errorMessage: String = ""
+    ) {
+        printerDao.insertPrintJob(
+            PrintJobEntity(
+                saleId = saleId,
+                receiptNumber = receiptNumber,
+                printerName = printerName,
+                paperWidthMm = paperWidthMm,
+                status = status,
+                errorMessage = errorMessage,
+                timestamp = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun incrementReprintCount(saleId: Long) {
+        saleDao.incrementReprintCount(saleId)
+    }
+    // endregion
+
+    // region Sales POS (with Tax Engine + Idempotency Key)
     suspend fun completeSale(
         cart: List<CartItemDraft>,
         discountAmount: Double,
@@ -202,16 +402,27 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         amountPaid: Double,
         customerId: Long?,
         cashierName: String,
-        note: String
+        note: String,
+        countryCode: String = "MW",
+        taxType: String = "VAT",
+        taxEnabled: Boolean = false,
+        taxInclusive: Boolean = true,
+        taxCategories: List<TaxCategoryEntity> = emptyList(),
+        idempotencyKey: String = UUID.randomUUID().toString()
     ): Result<SaleWithItems> {
         if (cart.isEmpty()) return Result.failure(IllegalArgumentException("Cart is empty"))
         return runCatching {
             db.withTransaction {
+                // Duplicate transaction protection via idempotency key
+                saleDao.getSaleByIdempotencyKey(idempotencyKey)?.let { existing ->
+                    val existingItems = saleDao.getAllSaleItemsOnce().filter { it.saleId == existing.id }
+                    return@withTransaction SaleWithItems(existing, existingItems)
+                }
+
                 val now = System.currentTimeMillis()
-                val subtotal = cart.sumOf { it.product.sellingPrice * it.quantity }
-                val safeDiscount = discountAmount.coerceIn(0.0, subtotal)
-                val totalAmount = (subtotal - safeDiscount).coerceAtLeast(0.0)
-                val totalCost = cart.sumOf { it.product.buyingPrice * it.quantity }
+                val countryTaxCats = taxCategories.filter { it.countryCode == countryCode }
+                val defaultTaxCat = countryTaxCats.firstOrNull { it.isDefault } ?: countryTaxCats.firstOrNull()
+                val taxCatMap = taxCategories.associateBy { it.id }
 
                 // Verify live stock quantities inside transaction
                 val freshProducts = mutableMapOf<Long, ProductEntity>()
@@ -224,17 +435,36 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     freshProducts[fresh.id] = fresh
                 }
 
+                val taxInputs = cart.map { draft ->
+                    val fresh = freshProducts[draft.product.id]!!
+                    val cat = fresh.taxCategoryId?.let { taxCatMap[it] } ?: defaultTaxCat
+                    TaxableLineInput(
+                        lineId = fresh.id,
+                        grossLineTotal = fresh.sellingPrice * draft.quantity,
+                        taxCategoryName = cat?.name ?: "",
+                        taxRatePercent = if (taxEnabled) (cat?.ratePercent ?: 0.0) else 0.0
+                    )
+                }
+
+                val taxResult = TaxCalculator.calculate(
+                    lines = taxInputs,
+                    discountAmount = discountAmount,
+                    taxEnabled = taxEnabled,
+                    taxInclusive = taxInclusive
+                )
+
+                val totalCost = cart.sumOf { it.product.buyingPrice * it.quantity }
                 val customer = if (customerId != null) customerDao.getCustomerById(customerId) else null
                 if (paymentMethod == "CREDIT" && customer == null) {
                     throw IllegalArgumentException("Please select a customer for credit sales")
                 }
 
                 val paid = when (paymentMethod) {
-                    "CREDIT" -> amountPaid.coerceIn(0.0, totalAmount)
+                    "CREDIT" -> amountPaid.coerceIn(0.0, taxResult.grandTotal)
                     else -> amountPaid.coerceAtLeast(0.0)
                 }
-                val changeGiven = if (paymentMethod != "CREDIT" && paid > totalAmount) paid - totalAmount else 0.0
-                val balanceDue = if (paymentMethod == "CREDIT") (totalAmount - paid).coerceAtLeast(0.0) else 0.0
+                val changeGiven = if (paymentMethod != "CREDIT" && paid > taxResult.grandTotal) paid - taxResult.grandTotal else 0.0
+                val balanceDue = if (paymentMethod == "CREDIT") (taxResult.grandTotal - paid).coerceAtLeast(0.0) else 0.0
 
                 val count = saleDao.getSalesCount() + 1
                 val receiptNo = String.format(
@@ -246,11 +476,11 @@ class BusinessRepository(private val db: BizMasterDatabase) {
 
                 val saleEntity = SaleEntity(
                     receiptNumber = receiptNo,
-                    subtotal = subtotal,
-                    discountAmount = safeDiscount,
-                    totalAmount = totalAmount,
+                    subtotal = taxResult.subtotal,
+                    discountAmount = taxResult.discountAmount,
+                    totalAmount = taxResult.grandTotal,
                     totalCost = totalCost,
-                    amountPaid = if (paymentMethod == "CREDIT") paid else paid,
+                    amountPaid = paid,
                     changeGiven = changeGiven,
                     balanceDue = balanceDue,
                     paymentMethod = paymentMethod,
@@ -259,12 +489,24 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     customerName = customer?.name,
                     cashierName = cashierName.ifBlank { "Owner" },
                     note = note.trim(),
+                    countryCode = countryCode,
+                    taxType = taxType,
+                    taxInclusive = taxInclusive,
+                    taxableAmount = taxResult.taxableAmount,
+                    taxAmount = taxResult.totalTax,
+                    taxBreakdownJson = TaxCalculator.breakdownToJson(taxResult.breakdown),
+                    fiscalStatus = "NOT_CONFIGURED",
+                    fiscalReference = "",
+                    idempotencyKey = idempotencyKey,
+                    reprintCount = 0,
                     timestamp = now
                 )
                 val saleId = saleDao.insertSale(saleEntity)
 
+                val lineTaxMap = taxResult.lines.associateBy { it.lineId }
                 val saleItems = cart.map { draft ->
                     val fresh = freshProducts[draft.product.id]!!
+                    val lineTax = lineTaxMap[fresh.id]
                     SaleItemEntity(
                         saleId = saleId,
                         productId = fresh.id,
@@ -273,12 +515,14 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                         quantity = draft.quantity,
                         buyingPrice = fresh.buyingPrice,
                         sellingPrice = fresh.sellingPrice,
-                        lineTotal = fresh.sellingPrice * draft.quantity
+                        lineTotal = fresh.sellingPrice * draft.quantity,
+                        taxCategoryName = lineTax?.taxCategoryName ?: "",
+                        taxRatePercent = lineTax?.taxRatePercent ?: 0.0,
+                        taxAmount = lineTax?.taxAmount ?: 0.0
                     )
                 }
                 saleDao.insertSaleItems(saleItems)
 
-                // Automatically reduce stock quantities & record movements
                 for (draft in cart) {
                     val fresh = freshProducts[draft.product.id]!!
                     val updatedQty = (fresh.quantity - draft.quantity).coerceAtLeast(0)
@@ -297,7 +541,6 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     )
                 }
 
-                // Automatically add customer debt if credit balance > 0
                 if (customer != null && balanceDue > 0.004) {
                     val newBalance = customer.balance + balanceDue
                     customerDao.updateCustomer(customer.copy(balance = newBalance, updatedAt = now))
@@ -320,7 +563,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                         entityType = "SALE",
                         entityId = saleId,
                         action = "CREATE",
-                        payloadSummary = "Sale $receiptNo ($paymentMethod)"
+                        payloadSummary = "Sale $receiptNo ($paymentMethod)",
+                        idempotencyKey = "sale:$idempotencyKey"
                     )
                 )
 
@@ -358,7 +602,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     entityType = "CUSTOMER",
                     entityId = newId,
                     action = "CREATE",
-                    payloadSummary = "Added customer: ${name.trim()}"
+                    payloadSummary = "Added customer: ${name.trim()}",
+                    idempotencyKey = UUID.randomUUID().toString()
                 )
             )
             newId
@@ -379,7 +624,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     entityType = "CUSTOMER",
                     entityId = id,
                     action = "UPDATE",
-                    payloadSummary = "Updated customer: ${name.trim()}"
+                    payloadSummary = "Updated customer: ${name.trim()}",
+                    idempotencyKey = UUID.randomUUID().toString()
                 )
             )
             id
@@ -393,14 +639,15 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 entityType = "CUSTOMER",
                 entityId = customer.id,
                 action = "DELETE",
-                payloadSummary = "Deleted customer: ${customer.name}"
+                payloadSummary = "Deleted customer: ${customer.name}",
+                idempotencyKey = UUID.randomUUID().toString()
             )
         )
     }
 
     suspend fun recordDebtTransaction(
         customerId: Long,
-        type: String, // "DEBT" or "PAYMENT"
+        type: String,
         amount: Double,
         paymentMethod: String,
         note: String,
@@ -437,7 +684,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     entityType = "DEBT",
                     entityId = txId,
                     action = "CREATE",
-                    payloadSummary = "$type for ${customer.name}: $amount"
+                    payloadSummary = "$type for ${customer.name}: $amount",
+                    idempotencyKey = UUID.randomUUID().toString()
                 )
             )
         }
@@ -470,7 +718,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     entityType = "EXPENSE",
                     entityId = newId,
                     action = "CREATE",
-                    payloadSummary = "Expense: $category ($amount)"
+                    payloadSummary = "Expense: $category ($amount)",
+                    idempotencyKey = UUID.randomUUID().toString()
                 )
             )
             newId
@@ -491,7 +740,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                     entityType = "EXPENSE",
                     entityId = id,
                     action = "UPDATE",
-                    payloadSummary = "Updated expense: $category ($amount)"
+                    payloadSummary = "Updated expense: $category ($amount)",
+                    idempotencyKey = UUID.randomUUID().toString()
                 )
             )
             id
@@ -505,13 +755,14 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 entityType = "EXPENSE",
                 entityId = expense.id,
                 action = "DELETE",
-                payloadSummary = "Deleted expense: ${expense.description}"
+                payloadSummary = "Deleted expense: ${expense.description}",
+                idempotencyKey = UUID.randomUUID().toString()
             )
         )
     }
     // endregion
 
-    // region Employees (Future-ready local accounts)
+    // region Employees
     suspend fun addEmployee(name: String, role: String, phone: String, optionalPin: String): Long {
         val pinHash = if (optionalPin.isNotBlank()) {
             PinSecurity.hashPin(optionalPin, "local_staff")
@@ -532,7 +783,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 entityType = "EMPLOYEE",
                 entityId = id,
                 action = "CREATE",
-                payloadSummary = "Added staff profile: ${name.trim()}"
+                payloadSummary = "Added staff profile: ${name.trim()}",
+                idempotencyKey = UUID.randomUUID().toString()
             )
         )
         return id
@@ -547,11 +799,11 @@ class BusinessRepository(private val db: BizMasterDatabase) {
     }
     // endregion
 
-    // region Offline JSON Backup & Restore
+    // region Offline JSON Backup & Restore (v2 incl. Tax tables)
     suspend fun exportBackupJson(businessName: String, currencyCode: String): String {
         val root = JSONObject()
         root.put("app", "BizMaster Africa")
-        root.put("schemaVersion", 1)
+        root.put("schemaVersion", 2)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("businessName", businessName)
         root.put("currencyCode", currencyCode)
@@ -559,18 +811,12 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val productsArr = JSONArray()
         productDao.getAllProductsOnce().forEach { p ->
             productsArr.put(JSONObject().apply {
-                put("id", p.id)
-                put("name", p.name)
-                put("sku", p.sku)
-                put("category", p.category)
-                put("buyingPrice", p.buyingPrice)
-                put("sellingPrice", p.sellingPrice)
-                put("quantity", p.quantity)
-                put("lowStockThreshold", p.lowStockThreshold)
-                put("unit", p.unit)
-                put("notes", p.notes)
-                put("createdAt", p.createdAt)
-                put("updatedAt", p.updatedAt)
+                put("id", p.id); put("name", p.name); put("sku", p.sku); put("category", p.category)
+                put("buyingPrice", p.buyingPrice); put("sellingPrice", p.sellingPrice)
+                put("quantity", p.quantity); put("lowStockThreshold", p.lowStockThreshold)
+                put("unit", p.unit); put("notes", p.notes)
+                put("taxCategoryId", p.taxCategoryId ?: JSONObject.NULL)
+                put("createdAt", p.createdAt); put("updatedAt", p.updatedAt)
             })
         }
         root.put("products", productsArr)
@@ -578,15 +824,10 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val movementsArr = JSONArray()
         stockMovementDao.getAllMovementsOnce().forEach { m ->
             movementsArr.put(JSONObject().apply {
-                put("id", m.id)
-                put("productId", m.productId)
-                put("productName", m.productName)
-                put("type", m.type)
-                put("quantityChange", m.quantityChange)
-                put("quantityAfter", m.quantityAfter)
-                put("unitCost", m.unitCost)
-                put("note", m.note)
-                put("timestamp", m.timestamp)
+                put("id", m.id); put("productId", m.productId); put("productName", m.productName)
+                put("type", m.type); put("quantityChange", m.quantityChange)
+                put("quantityAfter", m.quantityAfter); put("unitCost", m.unitCost)
+                put("note", m.note); put("timestamp", m.timestamp)
             })
         }
         root.put("stockMovements", movementsArr)
@@ -594,15 +835,9 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val customersArr = JSONArray()
         customerDao.getAllCustomersOnce().forEach { c ->
             customersArr.put(JSONObject().apply {
-                put("id", c.id)
-                put("name", c.name)
-                put("phone", c.phone)
-                put("address", c.address)
-                put("creditLimit", c.creditLimit)
-                put("balance", c.balance)
-                put("notes", c.notes)
-                put("createdAt", c.createdAt)
-                put("updatedAt", c.updatedAt)
+                put("id", c.id); put("name", c.name); put("phone", c.phone); put("address", c.address)
+                put("creditLimit", c.creditLimit); put("balance", c.balance); put("notes", c.notes)
+                put("createdAt", c.createdAt); put("updatedAt", c.updatedAt)
             })
         }
         root.put("customers", customersArr)
@@ -610,15 +845,11 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val debtsArr = JSONArray()
         debtDao.getAllTransactionsOnce().forEach { d ->
             debtsArr.put(JSONObject().apply {
-                put("id", d.id)
-                put("customerId", d.customerId)
-                put("type", d.type)
-                put("amount", d.amount)
-                put("balanceAfter", d.balanceAfter)
+                put("id", d.id); put("customerId", d.customerId); put("type", d.type)
+                put("amount", d.amount); put("balanceAfter", d.balanceAfter)
                 put("paymentMethod", d.paymentMethod)
                 put("referenceSaleId", d.referenceSaleId ?: JSONObject.NULL)
-                put("note", d.note)
-                put("timestamp", d.timestamp)
+                put("note", d.note); put("timestamp", d.timestamp)
             })
         }
         root.put("debtTransactions", debtsArr)
@@ -626,22 +857,21 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val salesArr = JSONArray()
         saleDao.getAllSalesOnce().forEach { s ->
             salesArr.put(JSONObject().apply {
-                put("id", s.id)
-                put("receiptNumber", s.receiptNumber)
-                put("subtotal", s.subtotal)
-                put("discountAmount", s.discountAmount)
-                put("totalAmount", s.totalAmount)
-                put("totalCost", s.totalCost)
-                put("amountPaid", s.amountPaid)
-                put("changeGiven", s.changeGiven)
-                put("balanceDue", s.balanceDue)
-                put("paymentMethod", s.paymentMethod)
+                put("id", s.id); put("receiptNumber", s.receiptNumber)
+                put("subtotal", s.subtotal); put("discountAmount", s.discountAmount)
+                put("totalAmount", s.totalAmount); put("totalCost", s.totalCost)
+                put("amountPaid", s.amountPaid); put("changeGiven", s.changeGiven)
+                put("balanceDue", s.balanceDue); put("paymentMethod", s.paymentMethod)
                 put("paymentReference", s.paymentReference)
                 put("customerId", s.customerId ?: JSONObject.NULL)
                 put("customerName", s.customerName ?: JSONObject.NULL)
-                put("cashierName", s.cashierName)
-                put("note", s.note)
-                put("timestamp", s.timestamp)
+                put("cashierName", s.cashierName); put("note", s.note)
+                put("countryCode", s.countryCode); put("taxType", s.taxType)
+                put("taxInclusive", s.taxInclusive); put("taxableAmount", s.taxableAmount)
+                put("taxAmount", s.taxAmount); put("taxBreakdownJson", s.taxBreakdownJson)
+                put("fiscalStatus", s.fiscalStatus); put("fiscalReference", s.fiscalReference)
+                put("idempotencyKey", s.idempotencyKey ?: JSONObject.NULL)
+                put("reprintCount", s.reprintCount); put("timestamp", s.timestamp)
             })
         }
         root.put("sales", salesArr)
@@ -649,15 +879,11 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val saleItemsArr = JSONArray()
         saleDao.getAllSaleItemsOnce().forEach { i ->
             saleItemsArr.put(JSONObject().apply {
-                put("id", i.id)
-                put("saleId", i.saleId)
-                put("productId", i.productId)
-                put("productName", i.productName)
-                put("unit", i.unit)
-                put("quantity", i.quantity)
-                put("buyingPrice", i.buyingPrice)
-                put("sellingPrice", i.sellingPrice)
-                put("lineTotal", i.lineTotal)
+                put("id", i.id); put("saleId", i.saleId); put("productId", i.productId)
+                put("productName", i.productName); put("unit", i.unit); put("quantity", i.quantity)
+                put("buyingPrice", i.buyingPrice); put("sellingPrice", i.sellingPrice)
+                put("lineTotal", i.lineTotal); put("taxCategoryName", i.taxCategoryName)
+                put("taxRatePercent", i.taxRatePercent); put("taxAmount", i.taxAmount)
             })
         }
         root.put("saleItems", saleItemsArr)
@@ -665,13 +891,9 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val expensesArr = JSONArray()
         expenseDao.getAllExpensesOnce().forEach { e ->
             expensesArr.put(JSONObject().apply {
-                put("id", e.id)
-                put("category", e.category)
-                put("description", e.description)
-                put("amount", e.amount)
-                put("paymentMethod", e.paymentMethod)
-                put("note", e.note)
-                put("timestamp", e.timestamp)
+                put("id", e.id); put("category", e.category); put("description", e.description)
+                put("amount", e.amount); put("paymentMethod", e.paymentMethod)
+                put("note", e.note); put("timestamp", e.timestamp)
             })
         }
         root.put("expenses", expensesArr)
@@ -679,15 +901,34 @@ class BusinessRepository(private val db: BizMasterDatabase) {
         val empArr = JSONArray()
         employeeDao.getAllEmployeesOnce().forEach { e ->
             empArr.put(JSONObject().apply {
-                put("id", e.id)
-                put("name", e.name)
-                put("role", e.role)
-                put("phone", e.phone)
-                put("isActive", e.isActive)
-                put("createdAt", e.createdAt)
+                put("id", e.id); put("name", e.name); put("role", e.role)
+                put("phone", e.phone); put("isActive", e.isActive); put("createdAt", e.createdAt)
             })
         }
         root.put("employees", empArr)
+
+        val taxCatArr = JSONArray()
+        taxDao.getAllCategoriesOnce().forEach { t ->
+            taxCatArr.put(JSONObject().apply {
+                put("id", t.id); put("countryCode", t.countryCode); put("name", t.name)
+                put("taxType", t.taxType); put("ratePercent", t.ratePercent)
+                put("isDefault", t.isDefault); put("isActive", t.isActive)
+                put("effectiveFrom", t.effectiveFrom); put("updatedBy", t.updatedBy)
+                put("updatedAt", t.updatedAt)
+            })
+        }
+        root.put("taxCategories", taxCatArr)
+
+        val taxLogArr = JSONArray()
+        taxDao.getAuditLogsOnce().forEach { l ->
+            taxLogArr.put(JSONObject().apply {
+                put("id", l.id); put("countryCode", l.countryCode); put("taxCategoryName", l.taxCategoryName)
+                put("previousRate", l.previousRate); put("newRate", l.newRate)
+                put("effectiveDate", l.effectiveDate); put("changedBy", l.changedBy)
+                put("reason", l.reason); put("timestamp", l.timestamp)
+            })
+        }
+        root.put("taxAuditLogs", taxLogArr)
 
         return root.toString(2)
     }
@@ -704,16 +945,14 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 products.add(
                     ProductEntity(
-                        id = o.getLong("id"),
-                        name = o.getString("name"),
-                        sku = o.optString("sku"),
-                        category = o.optString("category", "Groceries"),
+                        id = o.getLong("id"), name = o.getString("name"),
+                        sku = o.optString("sku"), category = o.optString("category", "Groceries"),
                         buyingPrice = o.optDouble("buyingPrice", 0.0),
                         sellingPrice = o.optDouble("sellingPrice", 0.0),
                         quantity = o.optInt("quantity", 0),
                         lowStockThreshold = o.optInt("lowStockThreshold", 5),
-                        unit = o.optString("unit", "pcs"),
-                        notes = o.optString("notes"),
+                        unit = o.optString("unit", "pcs"), notes = o.optString("notes"),
+                        taxCategoryId = if (o.isNull("taxCategoryId")) null else o.optLong("taxCategoryId"),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                         updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
                     )
@@ -727,13 +966,10 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 customers.add(
                     CustomerEntity(
-                        id = o.getLong("id"),
-                        name = o.getString("name"),
-                        phone = o.optString("phone"),
-                        address = o.optString("address"),
+                        id = o.getLong("id"), name = o.getString("name"),
+                        phone = o.optString("phone"), address = o.optString("address"),
                         creditLimit = o.optDouble("creditLimit", 0.0),
-                        balance = o.optDouble("balance", 0.0),
-                        notes = o.optString("notes"),
+                        balance = o.optDouble("balance", 0.0), notes = o.optString("notes"),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                         updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
                     )
@@ -747,8 +983,7 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 sales.add(
                     SaleEntity(
-                        id = o.getLong("id"),
-                        receiptNumber = o.getString("receiptNumber"),
+                        id = o.getLong("id"), receiptNumber = o.getString("receiptNumber"),
                         subtotal = o.optDouble("subtotal", 0.0),
                         discountAmount = o.optDouble("discountAmount", 0.0),
                         totalAmount = o.optDouble("totalAmount", 0.0),
@@ -762,6 +997,16 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                         customerName = if (o.isNull("customerName")) null else o.getString("customerName"),
                         cashierName = o.optString("cashierName", "Owner"),
                         note = o.optString("note"),
+                        countryCode = o.optString("countryCode", "MW"),
+                        taxType = o.optString("taxType", "VAT"),
+                        taxInclusive = o.optBoolean("taxInclusive", true),
+                        taxableAmount = o.optDouble("taxableAmount", 0.0),
+                        taxAmount = o.optDouble("taxAmount", 0.0),
+                        taxBreakdownJson = o.optString("taxBreakdownJson", "[]"),
+                        fiscalStatus = o.optString("fiscalStatus", "NOT_CONFIGURED"),
+                        fiscalReference = o.optString("fiscalReference", ""),
+                        idempotencyKey = if (o.isNull("idempotencyKey")) null else o.optString("idempotencyKey"),
+                        reprintCount = o.optInt("reprintCount", 0),
                         timestamp = o.optLong("timestamp", System.currentTimeMillis())
                     )
                 )
@@ -774,15 +1019,15 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 saleItems.add(
                     SaleItemEntity(
-                        id = o.getLong("id"),
-                        saleId = o.getLong("saleId"),
-                        productId = o.getLong("productId"),
-                        productName = o.getString("productName"),
-                        unit = o.optString("unit", "pcs"),
-                        quantity = o.optInt("quantity", 1),
+                        id = o.getLong("id"), saleId = o.getLong("saleId"),
+                        productId = o.getLong("productId"), productName = o.getString("productName"),
+                        unit = o.optString("unit", "pcs"), quantity = o.optInt("quantity", 1),
                         buyingPrice = o.optDouble("buyingPrice", 0.0),
                         sellingPrice = o.optDouble("sellingPrice", 0.0),
-                        lineTotal = o.optDouble("lineTotal", 0.0)
+                        lineTotal = o.optDouble("lineTotal", 0.0),
+                        taxCategoryName = o.optString("taxCategoryName", ""),
+                        taxRatePercent = o.optDouble("taxRatePercent", 0.0),
+                        taxAmount = o.optDouble("taxAmount", 0.0)
                     )
                 )
             }
@@ -794,8 +1039,7 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 movements.add(
                     StockMovementEntity(
-                        id = o.getLong("id"),
-                        productId = o.getLong("productId"),
+                        id = o.getLong("id"), productId = o.getLong("productId"),
                         productName = o.optString("productName"),
                         type = o.optString("type", "ADJUSTMENT"),
                         quantityChange = o.optInt("quantityChange", 0),
@@ -814,10 +1058,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 debts.add(
                     DebtTransactionEntity(
-                        id = o.getLong("id"),
-                        customerId = o.getLong("customerId"),
-                        type = o.optString("type", "DEBT"),
-                        amount = o.optDouble("amount", 0.0),
+                        id = o.getLong("id"), customerId = o.getLong("customerId"),
+                        type = o.optString("type", "DEBT"), amount = o.optDouble("amount", 0.0),
                         balanceAfter = o.optDouble("balanceAfter", 0.0),
                         paymentMethod = o.optString("paymentMethod", "CASH"),
                         referenceSaleId = if (o.isNull("referenceSaleId")) null else o.getLong("referenceSaleId"),
@@ -834,8 +1076,7 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 expenses.add(
                     ExpenseEntity(
-                        id = o.getLong("id"),
-                        category = o.optString("category", "Other"),
+                        id = o.getLong("id"), category = o.optString("category", "Other"),
                         description = o.optString("description"),
                         amount = o.optDouble("amount", 0.0),
                         paymentMethod = o.optString("paymentMethod", "CASH"),
@@ -852,10 +1093,8 @@ class BusinessRepository(private val db: BizMasterDatabase) {
                 val o = arr.getJSONObject(i)
                 employees.add(
                     EmployeeEntity(
-                        id = o.getLong("id"),
-                        name = o.optString("name"),
-                        role = o.optString("role", "Cashier"),
-                        phone = o.optString("phone"),
+                        id = o.getLong("id"), name = o.optString("name"),
+                        role = o.optString("role", "Cashier"), phone = o.optString("phone"),
                         isActive = o.optBoolean("isActive", true),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis())
                     )
@@ -863,16 +1102,53 @@ class BusinessRepository(private val db: BizMasterDatabase) {
             }
         }
 
-        db.withTransaction {
-            saleDao.clearAllItems()
-            saleDao.clearAllSales()
-            debtDao.clearAll()
-            stockMovementDao.clearAll()
-            productDao.clearAll()
-            customerDao.clearAll()
-            expenseDao.clearAll()
-            employeeDao.clearAll()
+        val taxCats = mutableListOf<TaxCategoryEntity>()
+        root.optJSONArray("taxCategories")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                taxCats.add(
+                    TaxCategoryEntity(
+                        id = o.getLong("id"), countryCode = o.optString("countryCode", "MW"),
+                        name = o.optString("name"), taxType = o.optString("taxType", "VAT"),
+                        ratePercent = o.optDouble("ratePercent", 0.0),
+                        isDefault = o.optBoolean("isDefault", false),
+                        isActive = o.optBoolean("isActive", true),
+                        effectiveFrom = o.optLong("effectiveFrom", System.currentTimeMillis()),
+                        updatedBy = o.optString("updatedBy", "Admin"),
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
 
+        val taxLogs = mutableListOf<TaxAuditLogEntity>()
+        root.optJSONArray("taxAuditLogs")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                taxLogs.add(
+                    TaxAuditLogEntity(
+                        id = o.getLong("id"), countryCode = o.optString("countryCode", "MW"),
+                        taxCategoryName = o.optString("taxCategoryName"),
+                        previousRate = o.optDouble("previousRate", 0.0),
+                        newRate = o.optDouble("newRate", 0.0),
+                        effectiveDate = o.optLong("effectiveDate", System.currentTimeMillis()),
+                        changedBy = o.optString("changedBy", "Admin"),
+                        reason = o.optString("reason"),
+                        timestamp = o.optLong("timestamp", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
+        db.withTransaction {
+            saleDao.clearAllItems(); saleDao.clearAllSales()
+            debtDao.clearAll(); stockMovementDao.clearAll()
+            productDao.clearAll(); customerDao.clearAll()
+            expenseDao.clearAll(); employeeDao.clearAll()
+            taxDao.clearAllCategories(); taxDao.clearAllAuditLogs()
+
+            if (taxCats.isNotEmpty()) taxDao.insertCategories(taxCats)
+            if (taxLogs.isNotEmpty()) taxDao.insertAuditLogs(taxLogs)
             if (products.isNotEmpty()) productDao.insertProducts(products)
             if (customers.isNotEmpty()) customerDao.insertCustomers(customers)
             if (sales.isNotEmpty()) saleDao.insertSales(sales)
@@ -888,7 +1164,7 @@ class BusinessRepository(private val db: BizMasterDatabase) {
             if (expenses.isNotEmpty()) expenseDao.insertExpenses(expenses)
             if (employees.isNotEmpty()) employeeDao.insertEmployees(employees)
         }
-        "Restored ${products.size} products, ${sales.size} sales, ${customers.size} customers, ${expenses.size} expenses."
+        "Restored ${products.size} products, ${sales.size} sales, ${customers.size} customers, ${expenses.size} expenses, ${taxCats.size} tax categories."
     }
     // endregion
 }

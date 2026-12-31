@@ -12,13 +12,19 @@ import java.util.Locale
 object CurrencyConfig {
     val supportedCurrencies = listOf(
         CurrencyOption("MWK", "MK", "Malawi Kwacha", 0),
-        CurrencyOption("USD", "$", "US Dollar", 2),
-        CurrencyOption("ZAR", "R", "South African Rand", 2),
         CurrencyOption("ZMW", "ZK", "Zambian Kwacha", 2),
-        CurrencyOption("TZS", "TSh", "Tanzanian Shilling", 0),
+        CurrencyOption("ZAR", "R", "South African Rand", 2),
         CurrencyOption("KES", "KSh", "Kenyan Shilling", 0),
-        CurrencyOption("EUR", "€", "Euro", 2),
-        CurrencyOption("GBP", "£", "British Pound", 2)
+        CurrencyOption("NGN", "₦", "Nigerian Naira", 2),
+        CurrencyOption("TZS", "TSh", "Tanzanian Shilling", 0),
+        CurrencyOption("UGX", "USh", "Ugandan Shilling", 0),
+        CurrencyOption("GHS", "GH₵", "Ghanaian Cedi", 2),
+        CurrencyOption("RWF", "RF", "Rwandan Franc", 0),
+        CurrencyOption("MZN", "MT", "Mozambican Metical", 2),
+        CurrencyOption("BWP", "P", "Botswana Pula", 2),
+        CurrencyOption("USD", "$", "US Dollar", 2),
+        CurrencyOption("GBP", "£", "British Pound", 2),
+        CurrencyOption("EUR", "€", "Euro", 2)
     )
 
     fun get(code: String): CurrencyOption {
@@ -34,11 +40,33 @@ data class CurrencyOption(
 )
 
 object Formatters {
-    fun formatMoney(amount: Double, currencyCode: String = "MWK"): String {
+    @Volatile
+    var activeDatePattern: String = "dd MMM yyyy"
+
+    @Volatile
+    var activeNumberStyle: String = "COMMA_DOT" // COMMA_DOT, SPACE_COMMA, DOT_COMMA
+
+    fun formatMoney(
+        amount: Double,
+        currencyCode: String = "MWK",
+        numberStyle: String = activeNumberStyle
+    ): String {
         val option = CurrencyConfig.get(currencyCode)
         val symbols = DecimalFormatSymbols(Locale.US).apply {
-            groupingSeparator = ','
-            decimalSeparator = '.'
+            when (numberStyle) {
+                "SPACE_COMMA" -> {
+                    groupingSeparator = ' '
+                    decimalSeparator = ','
+                }
+                "DOT_COMMA" -> {
+                    groupingSeparator = '.'
+                    decimalSeparator = ','
+                }
+                else -> {
+                    groupingSeparator = ','
+                    decimalSeparator = '.'
+                }
+            }
         }
         val pattern = if (option.decimals == 0 || (amount % 1.0 == 0.0 && option.code == "MWK")) {
             "#,##0"
@@ -62,9 +90,16 @@ object Formatters {
         }
     }
 
-    fun formatDate(timestamp: Long): String {
-        val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
-        return sdf.format(Date(timestamp))
+    fun formatRate(rate: Double): String {
+        return if (rate % 1.0 == 0.0) "${rate.toInt()}%" else String.format(Locale.US, "%.2f%%", rate)
+    }
+
+    fun formatDate(timestamp: Long, pattern: String = activeDatePattern): String {
+        return runCatching {
+            SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestamp))
+        }.getOrElse {
+            SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(timestamp))
+        }
     }
 
     fun formatShortDate(timestamp: Long): String {
@@ -82,9 +117,12 @@ object Formatters {
         return sdf.format(Date(timestamp))
     }
 
-    fun formatDateTime(timestamp: Long): String {
-        val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
-        return sdf.format(Date(timestamp))
+    fun formatDateTime(timestamp: Long, pattern: String = activeDatePattern): String {
+        return runCatching {
+            SimpleDateFormat("$pattern, HH:mm", Locale.getDefault()).format(Date(timestamp))
+        }.getOrElse {
+            SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(timestamp))
+        }
     }
 
     fun formatFileTimestamp(timestamp: Long = System.currentTimeMillis()): String {
@@ -133,12 +171,17 @@ object Formatters {
     }
 
     fun parseDoubleSafe(raw: String): Double? {
-        val cleaned = raw.trim().replace(",", "")
-        return cleaned.toDoubleOrNull()
+        val cleaned = raw.trim().replace(",", ".")
+            .let { s ->
+                // Preserve multi-dot thousand separators safely
+                if (s.count { it == '.' } > 1) s.replace(".", "") else s
+            }
+            .replace(" ", "")
+        return raw.trim().replace(",", "").replace(" ", "").toDoubleOrNull() ?: cleaned.toDoubleOrNull()
     }
 
     fun parseIntSafe(raw: String): Int? {
-        val cleaned = raw.trim().replace(",", "")
+        val cleaned = raw.trim().replace(",", "").replace(" ", "")
         return cleaned.toIntOrNull()
     }
 }

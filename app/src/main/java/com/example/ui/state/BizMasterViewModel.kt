@@ -1,6 +1,7 @@
 package com.example.ui.state
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BizMasterApp
@@ -8,17 +9,26 @@ import com.example.data.local.CustomerEntity
 import com.example.data.local.DebtTransactionEntity
 import com.example.data.local.EmployeeEntity
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.PrintJobEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleWithItems
+import com.example.data.local.SavedPrinterEntity
 import com.example.data.local.StockMovementEntity
 import com.example.data.local.SyncOutboxEntity
+import com.example.data.local.TaxAuditLogEntity
+import com.example.data.local.TaxCategoryEntity
 import com.example.data.preferences.BusinessSettings
 import com.example.data.repository.CartItemDraft
+import com.example.data.tax.CountryProfile
+import com.example.data.tax.TaxBreakdownLine
+import com.example.data.tax.TaxCalculator
+import com.example.data.tax.TaxableLineInput
 import com.example.ui.components.ChartPoint
 import com.example.util.BestSellerEntry
 import com.example.util.ExportHelper
 import com.example.util.Formatters
 import com.example.util.PinSecurity
+import com.example.util.ReceiptPrinterManager
 import com.example.util.ReportSummaryData
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +42,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Calendar
+import java.util.UUID
 
 enum class ReportRange(val label: String) {
     TODAY("Today"),
@@ -59,14 +70,15 @@ data class DashboardMetrics(
 )
 
 data class PosCartState(
-    val items: Map<Long, Int> = emptyMap(), // productId -> quantity
+    val items: Map<Long, Int> = emptyMap(),
     val discountValue: Double = 0.0,
     val discountIsPercent: Boolean = false,
-    val paymentMethod: String = "CASH", // CASH, MOBILE_MONEY, CREDIT
+    val paymentMethod: String = "CASH",
     val paymentReference: String = "",
     val selectedCustomerId: Long? = null,
     val amountPaidInput: String = "",
-    val note: String = ""
+    val note: String = "",
+    val pendingIdempotencyKey: String = UUID.randomUUID().toString()
 )
 
 class BizMasterViewModel(application: Application) : AndroidViewModel(application) {
@@ -108,6 +120,18 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
     val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val taxCategories: StateFlow<List<TaxCategoryEntity>> = repository.taxCategories
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val taxAuditLogs: StateFlow<List<TaxAuditLogEntity>> = repository.taxAuditLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val savedPrinters: StateFlow<List<SavedPrinterEntity>> = repository.savedPrinters
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val printJobs: StateFlow<List<PrintJobEntity>> = repository.printJobs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _cart = MutableStateFlow(PosCartState())
     val cart: StateFlow<PosCartState> = _cart.asStateFlow()
 
@@ -126,14 +150,14 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
     private val _customRangeEnd = MutableStateFlow(Formatters.endOfDay())
     val customRangeEnd: StateFlow<Long> = _customRangeEnd.asStateFlow()
 
+    private val _lastPrintError = MutableStateFlow<String?>(null)
+    val lastPrintError: StateFlow<String?> = _lastPrintError.asStateFlow()
+
     private val _message = MutableSharedFlow<String>()
     val message: SharedFlow<String> = _message.asSharedFlow()
 
     val dashboard: StateFlow<DashboardMetrics> = combine(
-        products,
-        sales,
-        expenses,
-        customers
+        products, sales, expenses, customers
     ) { prodList, saleList, expList, custList ->
         val todayStart = Formatters.startOfDay()
         val todayEnd = Formatters.endOfDay()
@@ -141,19 +165,9 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
         val todaysSalesList = saleList.filter { it.sale.timestamp in todayStart..todayEnd }
         val todaySalesTotal = todaysSalesList.sumOf { it.sale.totalAmount }
         val todayCostTotal = todaysSalesList.sumOf { it.sale.totalCost }
-        val todayExpensesTotal = expList
-            .filter { it.timestamp in todayStart..todayEnd }
-            .sumOf { it.amount }
+        val todayExpensesTotal = expList.filter { it.timestamp in todayStart..todayEnd }.sumOf { it.amount }
         val todayProfit = (todaySalesTotal - todayCostTotal) - todayExpensesTotal
 
-        val totalStockUnits = prodList.sumOf { it.quantity }
-        val stockValueCost = prodList.sumOf { it.buyingPrice * it.quantity }
-        val stockValueSell = prodList.sumOf { it.sellingPrice * it.quantity }
-        val lowStockCount = prodList.count { it.quantity <= it.lowStockThreshold }
-        val outstandingDebt = custList.sumOf { it.balance.coerceAtLeast(0.0) }
-        val debtorCount = custList.count { it.balance > 0.004 }
-
-        // Weekly sales (last 7 days including today)
         val weeklyPoints = (6 downTo 0).map { daysAgo ->
             val start = Formatters.daysAgoStart(daysAgo)
             val end = Formatters.endOfDay(start)
@@ -161,7 +175,6 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
             ChartPoint(label = Formatters.formatDayLabel(start), value = sum)
         }
 
-        // Monthly sales (last 6 months including current)
         val monthlyPoints = (5 downTo 0).map { monthsAgo ->
             val cal = Calendar.getInstance()
             cal.add(Calendar.MONTH, -monthsAgo)
@@ -181,13 +194,13 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
             todayExpenses = todayExpensesTotal,
             todayProfit = todayProfit,
             todaySalesCount = todaysSalesList.size,
-            totalStockItems = totalStockUnits,
+            totalStockItems = prodList.sumOf { it.quantity },
             totalStockProducts = prodList.size,
-            totalStockValueCost = stockValueCost,
-            totalStockValueSell = stockValueSell,
-            lowStockCount = lowStockCount,
-            outstandingDebts = outstandingDebt,
-            debtorCount = debtorCount,
+            totalStockValueCost = prodList.sumOf { it.buyingPrice * it.quantity },
+            totalStockValueSell = prodList.sumOf { it.sellingPrice * it.quantity },
+            lowStockCount = prodList.count { it.quantity <= it.lowStockThreshold },
+            outstandingDebts = custList.sumOf { it.balance.coerceAtLeast(0.0) },
+            debtorCount = custList.count { it.balance > 0.004 },
             weeklySalesPoints = weeklyPoints,
             monthlySalesPoints = monthlyPoints
         )
@@ -233,8 +246,23 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
         val grossSales = filteredSales.sumOf { it.sale.subtotal }
         val discounts = filteredSales.sumOf { it.sale.discountAmount }
         val netSales = filteredSales.sumOf { it.sale.totalAmount }
+        val totalTaxable = filteredSales.sumOf { it.sale.taxableAmount }
+        val totalTax = filteredSales.sumOf { it.sale.taxAmount }
+        val aggregatedTaxBreakdown = filteredSales
+            .flatMap { TaxCalculator.breakdownFromJson(it.sale.taxBreakdownJson) }
+            .groupBy { it.categoryName to it.ratePercent }
+            .map { (key, list) ->
+                TaxBreakdownLine(
+                    categoryName = key.first,
+                    ratePercent = key.second,
+                    taxableAmount = list.sumOf { it.taxableAmount },
+                    taxAmount = list.sumOf { it.taxAmount }
+                )
+            }
+            .sortedByDescending { it.ratePercent }
+
         val totalCost = filteredSales.sumOf { it.sale.totalCost }
-        val grossProfit = netSales - totalCost
+        val grossProfit = (netSales - totalTax) - totalCost
         val totalExpenses = filteredExpenses.sumOf { it.amount }
         val netProfit = grossProfit - totalExpenses
         val outstandingDebts = allCustomers.sumOf { it.balance.coerceAtLeast(0.0) }
@@ -242,8 +270,7 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
         val expByCat = filteredExpenses
             .groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amount } }
-            .entries
-            .sortedByDescending { it.value }
+            .entries.sortedByDescending { it.value }
             .map { it.key to it.value }
 
         val bestSellers = filteredSales
@@ -258,15 +285,16 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
             }
             .sortedByDescending { it.quantitySold }
 
-        val lowStock = allProducts
-            .filter { it.quantity <= it.lowStockThreshold }
-            .sortedBy { it.quantity }
+        val lowStock = allProducts.filter { it.quantity <= it.lowStockThreshold }.sortedBy { it.quantity }
 
         ReportSummaryData(
             rangeLabel = label,
             grossSales = grossSales,
             totalDiscounts = discounts,
             netSales = netSales,
+            totalTaxableAmount = totalTaxable,
+            totalTaxCollected = totalTax,
+            taxBreakdown = aggregatedTaxBreakdown,
             totalCost = totalCost,
             grossProfit = grossProfit,
             totalExpenses = totalExpenses,
@@ -283,21 +311,11 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         ReportSummaryData(
-            rangeLabel = "This Month",
-            grossSales = 0.0,
-            totalDiscounts = 0.0,
-            netSales = 0.0,
-            totalCost = 0.0,
-            grossProfit = 0.0,
-            totalExpenses = 0.0,
-            netProfit = 0.0,
-            outstandingDebts = 0.0,
-            transactionCount = 0,
-            expensesByCategory = emptyList(),
-            bestSellers = emptyList(),
-            lowStockProducts = emptyList(),
-            salesInRange = emptyList(),
-            expensesInRange = emptyList()
+            rangeLabel = "This Month", grossSales = 0.0, totalDiscounts = 0.0, netSales = 0.0,
+            totalCost = 0.0, grossProfit = 0.0, totalExpenses = 0.0, netProfit = 0.0,
+            outstandingDebts = 0.0, transactionCount = 0, expensesByCategory = emptyList(),
+            bestSellers = emptyList(), lowStockProducts = emptyList(),
+            salesInRange = emptyList(), expensesInRange = emptyList()
         )
     )
 
@@ -306,17 +324,8 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
         val s = settings.value
         return PinSecurity.verifyPin(pin, s.pinSalt, s.pinHash)
     }
-
-    fun unlock() {
-        _isUnlocked.value = true
-    }
-
-    fun lockApp() {
-        if (settings.value.pinEnabled) {
-            _isUnlocked.value = false
-        }
-    }
-
+    fun unlock() { _isUnlocked.value = true }
+    fun lockApp() { if (settings.value.pinEnabled) _isUnlocked.value = false }
     fun enablePin(pin: String) {
         viewModelScope.launch {
             settingsRepo.setPin(pin)
@@ -324,7 +333,6 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
             _message.emit("PIN protection enabled")
         }
     }
-
     fun disablePin() {
         viewModelScope.launch {
             settingsRepo.disablePin()
@@ -345,12 +353,13 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
         lowStockThreshold: Int,
         unit: String,
         imagePath: String?,
-        notes: String
+        notes: String,
+        taxCategoryId: Long? = null
     ) {
         viewModelScope.launch {
             repository.saveProduct(
                 id, name, sku, category, buyingPrice, sellingPrice,
-                quantity, lowStockThreshold, unit, imagePath, notes
+                quantity, lowStockThreshold, unit, imagePath, notes, taxCategoryId
             )
             _message.emit(if (id == 0L) "Product added" else "Product updated")
         }
@@ -366,9 +375,209 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteProduct(product: ProductEntity) {
         viewModelScope.launch {
             repository.deleteProduct(product)
-            // Remove from cart if present
             _cart.update { it.copy(items = it.items - product.id) }
             _message.emit("Product deleted")
+        }
+    }
+    // endregion
+
+    // region Country & Tax Management
+    fun applyCountryProfile(profile: CountryProfile) {
+        viewModelScope.launch {
+            settingsRepo.applyCountryProfile(profile)
+            repository.ensureCountryTaxCategories(profile)
+            _message.emit("Configured for ${profile.name} (${profile.currencyCode})")
+        }
+    }
+
+    fun updateTaxSettings(
+        taxEnabled: Boolean,
+        taxInclusive: Boolean,
+        taxSystem: String,
+        taxId: String,
+        taxIdLabel: String,
+        invoiceTitle: String
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateTaxSettings(taxEnabled, taxInclusive, taxSystem, taxId, taxIdLabel, invoiceTitle)
+            _message.emit("Tax settings saved")
+        }
+    }
+
+    fun updateDateAndNumberFormat(datePattern: String, numberStyle: String) {
+        viewModelScope.launch {
+            settingsRepo.updateNumberAndDateFormat(datePattern, numberStyle)
+            _message.emit("Format updated")
+        }
+    }
+
+    fun saveTaxCategory(
+        id: Long = 0,
+        countryCode: String,
+        name: String,
+        taxType: String,
+        ratePercent: Double,
+        isDefault: Boolean,
+        effectiveFrom: Long,
+        reason: String
+    ) {
+        viewModelScope.launch {
+            repository.saveTaxCategory(
+                id = id,
+                countryCode = countryCode,
+                name = name,
+                taxType = taxType,
+                ratePercent = ratePercent,
+                isDefault = isDefault,
+                effectiveFrom = effectiveFrom,
+                changedBy = settings.value.ownerName,
+                reason = reason
+            )
+            _message.emit("Tax category saved & logged")
+        }
+    }
+
+    fun deleteTaxCategory(category: TaxCategoryEntity) {
+        viewModelScope.launch {
+            repository.deleteTaxCategory(category)
+            _message.emit("Tax category deleted")
+        }
+    }
+    // endregion
+
+    // region Printers & Direct Printing
+    fun savePrinter(name: String, type: String, address: String, paperWidthMm: Int, setAsDefault: Boolean) {
+        viewModelScope.launch {
+            repository.savePrinter(
+                SavedPrinterEntity(
+                    name = name,
+                    connectionType = type,
+                    address = address,
+                    paperWidthMm = paperWidthMm,
+                    isDefault = setAsDefault,
+                    lastConnectedAt = System.currentTimeMillis()
+                )
+            )
+            _message.emit("Printer saved: $name")
+        }
+    }
+
+    fun setDefaultPrinter(printerId: Long) {
+        viewModelScope.launch {
+            repository.setDefaultPrinter(printerId)
+            _message.emit("Default printer updated")
+        }
+    }
+
+    fun deletePrinter(printer: SavedPrinterEntity) {
+        viewModelScope.launch {
+            repository.deletePrinter(printer)
+            _message.emit("Printer removed")
+        }
+    }
+
+    fun updatePaperWidth(mm: Int) {
+        viewModelScope.launch {
+            settingsRepo.updatePaperWidth(mm)
+        }
+    }
+
+    fun clearPrintError() {
+        _lastPrintError.value = null
+    }
+
+    fun printReceipt(
+        context: Context,
+        saleWithItems: SaleWithItems,
+        isReprint: Boolean = false
+    ) {
+        viewModelScope.launch {
+            _lastPrintError.value = null
+            val currentSettings = settings.value
+            val defaultPrinter = savedPrinters.value.firstOrNull { it.isDefault }
+                ?: savedPrinters.value.firstOrNull()
+            val paperMm = defaultPrinter?.paperWidthMm ?: currentSettings.defaultPaperWidthMm
+            val receiptText = ExportHelper.buildReceiptText(saleWithItems, currentSettings, paperMm)
+            val pdfBytes = ExportHelper.buildReceiptPdfBytes(saleWithItems, currentSettings, paperMm)
+
+            if (isReprint) {
+                repository.incrementReprintCount(saleWithItems.sale.id)
+                _latestReceipt.value = saleWithItems.copy(
+                    sale = saleWithItems.sale.copy(reprintCount = saleWithItems.sale.reprintCount + 1)
+                )
+            }
+
+            val result = if (defaultPrinter != null) {
+                ReceiptPrinterManager.printToSavedPrinter(
+                    context = context,
+                    printer = defaultPrinter,
+                    receiptText = receiptText,
+                    pdfBytes = pdfBytes,
+                    jobName = saleWithItems.sale.receiptNumber
+                )
+            } else {
+                // Always fall back seamlessly to Android native PrintManager
+                ReceiptPrinterManager.printViaAndroidPrintManager(
+                    context = context,
+                    jobName = saleWithItems.sale.receiptNumber,
+                    pdfBytes = pdfBytes,
+                    paperWidthMm = paperMm
+                )
+            }
+
+            val printerLabel = defaultPrinter?.name ?: "Android System Print"
+            result.onSuccess {
+                repository.logPrintJob(
+                    saleId = saleWithItems.sale.id,
+                    receiptNumber = saleWithItems.sale.receiptNumber,
+                    printerName = printerLabel,
+                    paperWidthMm = paperMm,
+                    status = "PRINTED"
+                )
+                _message.emit(if (isReprint) "Reprint sent to $printerLabel" else "Sent to $printerLabel")
+            }.onFailure { err ->
+                val msg = err.message ?: "Printer disconnected. Check connection and retry."
+                _lastPrintError.value = msg
+                repository.logPrintJob(
+                    saleId = saleWithItems.sale.id,
+                    receiptNumber = saleWithItems.sale.receiptNumber,
+                    printerName = printerLabel,
+                    paperWidthMm = paperMm,
+                    status = "FAILED",
+                    errorMessage = msg
+                )
+                _message.emit(msg)
+            }
+        }
+    }
+
+    fun testPrint(context: Context, printer: SavedPrinterEntity) {
+        viewModelScope.launch {
+            val s = settings.value
+            val sampleText = buildString {
+                val cols = if (printer.paperWidthMm == 80) 48 else 32
+                appendLine(s.businessName.uppercase())
+                appendLine(s.countryName)
+                appendLine("-".repeat(cols))
+                appendLine("TEST PRINT SUCCESSFUL")
+                appendLine("Printer: ${printer.name}")
+                appendLine("Paper: ${printer.paperWidthMm}mm")
+                appendLine("Date: ${Formatters.formatDateTime(System.currentTimeMillis(), s.dateFormatPattern)}")
+                appendLine("-".repeat(cols))
+            }
+            val result = when (printer.connectionType) {
+                "BLUETOOTH" -> ReceiptPrinterManager.printViaBluetooth(context, printer.address, sampleText)
+                "WIFI" -> ReceiptPrinterManager.printViaWifi(printer.address, sampleText)
+                else -> {
+                    val dummyBytes = ExportHelper.buildReportPdfBytes(reportData.value, s)
+                    ReceiptPrinterManager.printViaAndroidPrintManager(context, "TestPrint", dummyBytes, printer.paperWidthMm)
+                }
+            }
+            result.onSuccess {
+                _message.emit("Test print sent to ${printer.name}")
+            }.onFailure { err ->
+                _message.emit(err.message ?: "Printer disconnected. Check power/pairing and retry.")
+            }
         }
     }
     // endregion
@@ -397,47 +606,17 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun setCartQuantity(product: ProductEntity, qty: Int) {
-        _cart.update { state ->
-            if (qty <= 0) {
-                state.copy(items = state.items - product.id)
-            } else {
-                val clamped = qty.coerceAtMost(product.quantity)
-                state.copy(items = state.items + (product.id to clamped))
-            }
-        }
-    }
-
-    fun clearCart() {
-        _cart.value = PosCartState()
-    }
-
-    fun updateDiscount(value: Double, isPercent: Boolean) {
-        _cart.update { it.copy(discountValue = value.coerceAtLeast(0.0), discountIsPercent = isPercent) }
-    }
-
-    fun updatePaymentMethod(method: String) {
-        _cart.update { it.copy(paymentMethod = method) }
-    }
-
-    fun updatePaymentReference(ref: String) {
-        _cart.update { it.copy(paymentReference = ref) }
-    }
-
-    fun updateSelectedCustomer(customerId: Long?) {
-        _cart.update { it.copy(selectedCustomerId = customerId) }
-    }
-
-    fun updateAmountPaidInput(value: String) {
-        _cart.update { it.copy(amountPaidInput = value) }
-    }
-
-    fun updateSaleNote(note: String) {
-        _cart.update { it.copy(note = note) }
-    }
+    fun clearCart() { _cart.value = PosCartState() }
+    fun updateDiscount(value: Double, isPercent: Boolean) { _cart.update { it.copy(discountValue = value.coerceAtLeast(0.0), discountIsPercent = isPercent) } }
+    fun updatePaymentMethod(method: String) { _cart.update { it.copy(paymentMethod = method) } }
+    fun updatePaymentReference(ref: String) { _cart.update { it.copy(paymentReference = ref) } }
+    fun updateSelectedCustomer(customerId: Long?) { _cart.update { it.copy(selectedCustomerId = customerId) } }
+    fun updateAmountPaidInput(value: String) { _cart.update { it.copy(amountPaidInput = value) } }
+    fun updateSaleNote(note: String) { _cart.update { it.copy(note = note) } }
 
     fun completeSale(onCompleted: (SaleWithItems) -> Unit) {
         val currentCart = _cart.value
+        val s = settings.value
         val productMap = products.value.associateBy { it.id }
         val drafts = currentCart.items.mapNotNull { (pid, qty) ->
             productMap[pid]?.let { CartItemDraft(it, qty) }
@@ -446,13 +625,28 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
             emitMessage("Add at least one product to complete the sale")
             return
         }
-        val subtotal = drafts.sumOf { it.product.sellingPrice * it.quantity }
+
+        val allTaxCats = taxCategories.value
+        val countryCats = allTaxCats.filter { it.countryCode == s.countryCode }
+        val defaultCat = countryCats.firstOrNull { it.isDefault } ?: countryCats.firstOrNull()
+        val catMap = allTaxCats.associateBy { it.id }
+
+        val rawSubtotal = drafts.sumOf { it.product.sellingPrice * it.quantity }
         val discountAmt = if (currentCart.discountIsPercent) {
-            subtotal * (currentCart.discountValue.coerceIn(0.0, 100.0) / 100.0)
+            rawSubtotal * (currentCart.discountValue.coerceIn(0.0, 100.0) / 100.0)
         } else {
-            currentCart.discountValue.coerceIn(0.0, subtotal)
+            currentCart.discountValue.coerceIn(0.0, rawSubtotal)
         }
-        val total = (subtotal - discountAmt).coerceAtLeast(0.0)
+        val previewTax = TaxCalculator.calculate(
+            lines = drafts.map {
+                val cat = it.product.taxCategoryId?.let { id -> catMap[id] } ?: defaultCat
+                TaxableLineInput(it.product.id, it.product.sellingPrice * it.quantity, cat?.name ?: "", if (s.taxEnabled) (cat?.ratePercent ?: 0.0) else 0.0)
+            },
+            discountAmount = discountAmt,
+            taxEnabled = s.taxEnabled,
+            taxInclusive = s.taxInclusive
+        )
+        val total = previewTax.grandTotal
         val parsedPaid = Formatters.parseDoubleSafe(currentCart.amountPaidInput)
         val effectivePaid = when (currentCart.paymentMethod) {
             "CREDIT" -> parsedPaid ?: 0.0
@@ -476,10 +670,17 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
                 paymentReference = currentCart.paymentReference,
                 amountPaid = effectivePaid,
                 customerId = currentCart.selectedCustomerId,
-                cashierName = settings.value.ownerName,
-                note = currentCart.note
+                cashierName = s.ownerName,
+                note = currentCart.note,
+                countryCode = s.countryCode,
+                taxType = s.taxSystem,
+                taxEnabled = s.taxEnabled,
+                taxInclusive = s.taxInclusive,
+                taxCategories = allTaxCats,
+                idempotencyKey = currentCart.pendingIdempotencyKey
             )
             result.onSuccess { saleWithItems ->
+                _lastPrintError.value = null
                 _latestReceipt.value = saleWithItems
                 clearCart()
                 _message.emit("Sale completed · ${saleWithItems.sale.receiptNumber}")
@@ -491,68 +692,40 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun showReceipt(saleWithItems: SaleWithItems?) {
+        _lastPrintError.value = null
         _latestReceipt.value = saleWithItems
     }
     // endregion
 
     // region Customers & Debts
-    fun saveCustomer(
-        id: Long = 0,
-        name: String,
-        phone: String,
-        address: String,
-        creditLimit: Double,
-        notes: String
-    ) {
+    fun saveCustomer(id: Long = 0, name: String, phone: String, address: String, creditLimit: Double, notes: String) {
         viewModelScope.launch {
             repository.saveCustomer(id, name, phone, address, creditLimit, notes)
             _message.emit(if (id == 0L) "Customer added" else "Customer updated")
         }
     }
-
     fun deleteCustomer(customer: CustomerEntity) {
         viewModelScope.launch {
             repository.deleteCustomer(customer)
             _message.emit("Customer deleted")
         }
     }
-
-    fun recordDebtTransaction(
-        customerId: Long,
-        type: String,
-        amount: Double,
-        paymentMethod: String,
-        note: String,
-        timestamp: Long = System.currentTimeMillis()
-    ) {
+    fun recordDebtTransaction(customerId: Long, type: String, amount: Double, paymentMethod: String, note: String, timestamp: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
             repository.recordDebtTransaction(customerId, type, amount, paymentMethod, note, timestamp)
-                .onSuccess {
-                    _message.emit(if (type == "DEBT") "Debt recorded" else "Payment recorded")
-                }
-                .onFailure {
-                    _message.emit(it.message ?: "Could not save transaction")
-                }
+                .onSuccess { _message.emit(if (type == "DEBT") "Debt recorded" else "Payment recorded") }
+                .onFailure { _message.emit(it.message ?: "Could not save transaction") }
         }
     }
     // endregion
 
     // region Expenses
-    fun saveExpense(
-        id: Long = 0,
-        category: String,
-        description: String,
-        amount: Double,
-        paymentMethod: String,
-        note: String,
-        timestamp: Long
-    ) {
+    fun saveExpense(id: Long = 0, category: String, description: String, amount: Double, paymentMethod: String, note: String, timestamp: Long) {
         viewModelScope.launch {
             repository.saveExpense(id, category, description, amount, paymentMethod, note, timestamp)
             _message.emit(if (id == 0L) "Expense recorded" else "Expense updated")
         }
     }
-
     fun deleteExpense(expense: ExpenseEntity) {
         viewModelScope.launch {
             repository.deleteExpense(expense)
@@ -562,94 +735,62 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
     // endregion
 
     // region Reports
-    fun selectReportRange(range: ReportRange) {
-        _selectedReportRange.value = range
-    }
-
+    fun selectReportRange(range: ReportRange) { _selectedReportRange.value = range }
     fun setCustomReportRange(startMillis: Long, endMillis: Long) {
         _customRangeStart.value = startMillis
         _customRangeEnd.value = endMillis
         _selectedReportRange.value = ReportRange.CUSTOM
     }
-
-    fun buildCsvBytes(): ByteArray {
-        val csv = ExportHelper.buildReportCsv(reportData.value, settings.value)
-        return csv.toByteArray(Charsets.UTF_8)
-    }
-
-    fun buildPdfBytes(): ByteArray {
-        return ExportHelper.buildReportPdfBytes(reportData.value, settings.value)
-    }
+    fun buildCsvBytes(): ByteArray = ExportHelper.buildReportCsv(reportData.value, settings.value).toByteArray(Charsets.UTF_8)
+    fun buildPdfBytes(): ByteArray = ExportHelper.buildReportPdfBytes(reportData.value, settings.value)
     // endregion
 
     // region Settings & Employees
-    fun updateBusinessProfile(
-        businessName: String,
-        ownerName: String,
-        phone: String,
-        address: String,
-        tagline: String
-    ) {
+    fun updateBusinessProfile(businessName: String, ownerName: String, phone: String, address: String, tagline: String) {
         viewModelScope.launch {
             settingsRepo.updateBusinessProfile(businessName, ownerName, phone, address, tagline)
             _message.emit("Business profile saved")
         }
     }
-
     fun updateLogoPath(path: String?) {
         viewModelScope.launch {
             settingsRepo.updateLogoPath(path)
             _message.emit("Business logo updated")
         }
     }
-
     fun updateCurrency(code: String) {
         viewModelScope.launch {
             settingsRepo.updateCurrency(code)
             _message.emit("Currency updated to $code")
         }
     }
-
     fun updateLanguage(code: String) {
         viewModelScope.launch {
             settingsRepo.updateLanguage(code)
-            _message.emit(if (code == "ny") "Chichewa selected" else "English selected")
+            _message.emit("Language updated")
         }
     }
-
     fun updateTheme(mode: String) {
-        viewModelScope.launch {
-            settingsRepo.updateTheme(mode)
-        }
+        viewModelScope.launch { settingsRepo.updateTheme(mode) }
     }
-
     fun updateReceiptSettings(header: String, footer: String, showLogo: Boolean, showPhone: Boolean) {
         viewModelScope.launch {
             settingsRepo.updateReceiptSettings(header, footer, showLogo, showPhone)
             _message.emit("Receipt layout saved")
         }
     }
-
     fun addEmployee(name: String, role: String, phone: String, optionalPin: String) {
         viewModelScope.launch {
             repository.addEmployee(name, role, phone, optionalPin)
             _message.emit("Staff profile added")
         }
     }
-
-    fun toggleEmployeeActive(employee: EmployeeEntity) {
-        viewModelScope.launch {
-            repository.toggleEmployeeActive(employee)
-        }
-    }
-
     fun deleteEmployee(employee: EmployeeEntity) {
         viewModelScope.launch {
             repository.deleteEmployee(employee)
             _message.emit("Staff profile removed")
         }
     }
-
     fun dismissOnboarding() {
         viewModelScope.launch { settingsRepo.dismissOnboarding() }
     }
@@ -657,23 +798,15 @@ class BizMasterViewModel(application: Application) : AndroidViewModel(applicatio
 
     // region Backup & Restore
     suspend fun createBackupJsonBytes(): ByteArray {
-        val json = repository.exportBackupJson(
-            businessName = settings.value.businessName,
-            currencyCode = settings.value.currencyCode
-        )
+        val json = repository.exportBackupJson(settings.value.businessName, settings.value.currencyCode)
         settingsRepo.markBackupCompleted()
         return json.toByteArray(Charsets.UTF_8)
     }
-
     fun restoreBackupJson(jsonString: String) {
         viewModelScope.launch {
             repository.restoreFromBackupJson(jsonString)
-                .onSuccess { summary ->
-                    _message.emit(summary)
-                }
-                .onFailure { err ->
-                    _message.emit(err.message ?: "Restore failed. Existing local data kept safe.")
-                }
+                .onSuccess { _message.emit(it) }
+                .onFailure { _message.emit(it.message ?: "Restore failed. Existing local data kept safe.") }
         }
     }
     // endregion

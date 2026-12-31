@@ -26,11 +26,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.AlertDialog
@@ -61,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,8 +75,11 @@ import com.example.data.local.EmployeeEntity
 import com.example.data.preferences.BusinessSettings
 import com.example.ui.components.NavyHeader
 import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.Strings
 import com.example.ui.theme.CoralDanger
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.NavyContainer
 import com.example.ui.theme.NavyPrimary
 import com.example.util.CurrencyConfig
 import com.example.util.Formatters
@@ -97,6 +105,9 @@ fun SettingsScreen(
     onDeleteEmployee: (EmployeeEntity) -> Unit,
     onCreateBackupBytes: suspend () -> ByteArray,
     onRestoreBackupJson: (String) -> Unit,
+    onOpenLanguageSettings: () -> Unit = {},
+    onOpenTaxSettings: () -> Unit = {},
+    onOpenPrinterSettings: () -> Unit = {},
     onNotify: (String) -> Unit
 ) {
     BackHandler { onBack() }
@@ -180,6 +191,40 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // 0. Language, Country & Tax, Printer Management Hub
+            item {
+                val activeLang = Strings.optionFor(settings.languageCode)
+                SettingsSectionCard(title = "International, Tax & Printing") {
+                    SettingsNavTile(
+                        icon = Icons.Default.Language,
+                        iconBg = EmeraldContainer,
+                        iconTint = EmeraldPrimary,
+                        title = strings.languageSettings,
+                        subtitle = "${activeLang.nativeName} · ${Strings.supportedLanguages.size} languages${if (activeLang.isRtl) " (RTL)" else ""}",
+                        testTag = "open_language_settings",
+                        onClick = onOpenLanguageSettings
+                    )
+                    SettingsNavTile(
+                        icon = Icons.Default.Public,
+                        iconBg = NavyContainer,
+                        iconTint = NavyPrimary,
+                        title = strings.countryAndTax,
+                        subtitle = "${settings.countryName} · ${settings.currencyCode} · ${if (settings.taxEnabled) settings.taxSystem else "Tax Off"}",
+                        testTag = "open_tax_settings",
+                        onClick = onOpenTaxSettings
+                    )
+                    SettingsNavTile(
+                        icon = Icons.Default.Print,
+                        iconBg = NavyContainer,
+                        iconTint = NavyPrimary,
+                        title = strings.printerManagement,
+                        subtitle = "Bluetooth, USB, Wi-Fi & System Print · ${settings.defaultPaperWidthMm}mm",
+                        testTag = "open_printer_settings",
+                        onClick = onOpenPrinterSettings
+                    )
+                }
+            }
+
             // 1. Business Profile & Logo
             item {
                 SettingsSectionCard(title = "Business Profile & Logo") {
@@ -261,20 +306,14 @@ fun SettingsScreen(
                         }
                     }
 
-                    Text("Language", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = settings.languageCode == "en",
-                            onClick = { onUpdateLanguage("en") },
-                            label = { Text("English") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = EmeraldPrimary, selectedLabelColor = Color.White)
-                        )
-                        FilterChip(
-                            selected = settings.languageCode == "ny",
-                            onClick = { onUpdateLanguage("ny") },
-                            label = { Text("Chichewa") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = EmeraldPrimary, selectedLabelColor = Color.White)
-                        )
+                    Text("${strings.languageSettings}: ${Strings.optionFor(settings.languageCode).nativeName}", style = MaterialTheme.typography.labelMedium)
+                    OutlinedButton(
+                        onClick = onOpenLanguageSettings,
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Choose from ${Strings.supportedLanguages.size} Languages")
                     }
 
                     Text("Theme", style = MaterialTheme.typography.labelMedium)
@@ -523,6 +562,54 @@ fun SettingsScreen(
             },
             dismissButton = { TextButton(onClick = { pendingRestoreJson = null }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun SettingsNavTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = title, tint = iconTint, modifier = Modifier.size(22.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

@@ -124,6 +124,12 @@ interface SaleDao {
     @Query("SELECT COUNT(*) FROM sales")
     suspend fun getSalesCount(): Int
 
+    @Query("SELECT * FROM sales WHERE idempotencyKey = :key LIMIT 1")
+    suspend fun getSaleByIdempotencyKey(key: String): SaleEntity?
+
+    @Query("UPDATE sales SET reprintCount = reprintCount + 1 WHERE id = :saleId")
+    suspend fun incrementReprintCount(saleId: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSale(sale: SaleEntity): Long
 
@@ -199,7 +205,7 @@ interface SyncOutboxDao {
     @Query("SELECT COUNT(*) FROM sync_outbox WHERE synced = 0")
     fun observePendingCount(): Flow<Int>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun enqueue(item: SyncOutboxEntity): Long
 
     @Query("DELETE FROM sync_outbox WHERE synced = 1")
@@ -207,4 +213,85 @@ interface SyncOutboxDao {
 
     @Query("DELETE FROM sync_outbox")
     suspend fun clearAll()
+}
+
+@Dao
+interface TaxDao {
+    @Query("SELECT * FROM tax_categories ORDER BY isDefault DESC, name ASC")
+    fun observeAllCategories(): Flow<List<TaxCategoryEntity>>
+
+    @Query("SELECT * FROM tax_categories WHERE countryCode = :countryCode ORDER BY isDefault DESC, name ASC")
+    fun observeCategoriesForCountry(countryCode: String): Flow<List<TaxCategoryEntity>>
+
+    @Query("SELECT * FROM tax_categories WHERE countryCode = :countryCode ORDER BY isDefault DESC, name ASC")
+    suspend fun getCategoriesForCountryOnce(countryCode: String): List<TaxCategoryEntity>
+
+    @Query("SELECT * FROM tax_categories")
+    suspend fun getAllCategoriesOnce(): List<TaxCategoryEntity>
+
+    @Query("SELECT * FROM tax_categories WHERE id = :id LIMIT 1")
+    suspend fun getCategoryById(id: Long): TaxCategoryEntity?
+
+    @Query("UPDATE tax_categories SET isDefault = 0 WHERE countryCode = :countryCode")
+    suspend fun clearDefaultForCountry(countryCode: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategory(category: TaxCategoryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategories(categories: List<TaxCategoryEntity>)
+
+    @Update
+    suspend fun updateCategory(category: TaxCategoryEntity)
+
+    @Delete
+    suspend fun deleteCategory(category: TaxCategoryEntity)
+
+    @Query("SELECT * FROM tax_audit_logs ORDER BY timestamp DESC")
+    fun observeAuditLogs(): Flow<List<TaxAuditLogEntity>>
+
+    @Query("SELECT * FROM tax_audit_logs ORDER BY timestamp DESC")
+    suspend fun getAuditLogsOnce(): List<TaxAuditLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLog(log: TaxAuditLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLogs(logs: List<TaxAuditLogEntity>)
+
+    @Query("DELETE FROM tax_categories")
+    suspend fun clearAllCategories()
+
+    @Query("DELETE FROM tax_audit_logs")
+    suspend fun clearAllAuditLogs()
+}
+
+@Dao
+interface PrinterDao {
+    @Query("SELECT * FROM saved_printers ORDER BY isDefault DESC, name ASC")
+    fun observePrinters(): Flow<List<SavedPrinterEntity>>
+
+    @Query("SELECT * FROM saved_printers WHERE address = :address LIMIT 1")
+    suspend fun findByAddress(address: String): SavedPrinterEntity?
+
+    @Query("UPDATE saved_printers SET isDefault = 0")
+    suspend fun clearDefaultPrinter()
+
+    @Query("UPDATE saved_printers SET isDefault = 1 WHERE id = :printerId")
+    suspend fun markDefaultPrinter(printerId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPrinter(printer: SavedPrinterEntity): Long
+
+    @Update
+    suspend fun updatePrinter(printer: SavedPrinterEntity)
+
+    @Delete
+    suspend fun deletePrinter(printer: SavedPrinterEntity)
+
+    @Query("SELECT * FROM print_jobs ORDER BY timestamp DESC LIMIT 100")
+    fun observePrintJobs(): Flow<List<PrintJobEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPrintJob(job: PrintJobEntity): Long
 }

@@ -23,16 +23,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
@@ -84,7 +89,11 @@ import coil.compose.AsyncImage
 import com.example.data.local.CustomerEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleWithItems
+import com.example.data.local.TaxCategoryEntity
 import com.example.data.preferences.BusinessSettings
+import com.example.data.tax.TaxCalculationResult
+import com.example.data.tax.TaxCalculator
+import com.example.data.tax.TaxableLineInput
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.NavyHeader
 import com.example.ui.components.StatusBadge
@@ -92,6 +101,7 @@ import com.example.ui.i18n.AppStrings
 import com.example.ui.state.PosCartState
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.CoralContainer
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
@@ -111,6 +121,8 @@ fun SalesScreen(
     latestReceipt: SaleWithItems?,
     settings: BusinessSettings,
     strings: AppStrings,
+    taxCategories: List<TaxCategoryEntity> = emptyList(),
+    lastPrintError: String? = null,
     onAddToCart: (ProductEntity) -> Unit,
     onDecrementCart: (Long) -> Unit,
     onClearCart: () -> Unit,
@@ -122,6 +134,9 @@ fun SalesScreen(
     onUpdateNote: (String) -> Unit,
     onCompleteSale: () -> Unit,
     onShowReceipt: (SaleWithItems?) -> Unit,
+    onPrintReceipt: (SaleWithItems, Boolean) -> Unit = { _, _ -> },
+    onClearPrintError: () -> Unit = {},
+    onNotify: (String) -> Unit = {},
     onGoToStock: () -> Unit
 ) {
     val cur = settings.currencyCode
@@ -140,7 +155,32 @@ fun SalesScreen(
     } else {
         cart.discountValue.coerceIn(0.0, subtotal)
     }
-    val netTotal = (subtotal - discountAmount).coerceAtLeast(0.0)
+    val countryCats = remember(taxCategories, settings.countryCode) {
+        taxCategories.filter { it.countryCode == settings.countryCode }
+    }
+    val defaultTaxCat = remember(countryCats) {
+        countryCats.firstOrNull { it.isDefault } ?: countryCats.firstOrNull()
+    }
+    val taxCatMap = remember(taxCategories) { taxCategories.associateBy { it.id } }
+    val taxResult = remember(cart.items, productMap, discountAmount, settings.taxEnabled, settings.taxInclusive, taxCatMap, defaultTaxCat) {
+        val inputs = cart.items.entries.mapNotNull { (pid, qty) ->
+            val p = productMap[pid] ?: return@mapNotNull null
+            val cat = p.taxCategoryId?.let { taxCatMap[it] } ?: defaultTaxCat
+            TaxableLineInput(
+                lineId = p.id,
+                grossLineTotal = p.sellingPrice * qty,
+                taxCategoryName = cat?.name ?: "",
+                taxRatePercent = if (settings.taxEnabled) (cat?.ratePercent ?: 0.0) else 0.0
+            )
+        }
+        TaxCalculator.calculate(
+            lines = inputs,
+            discountAmount = discountAmount,
+            taxEnabled = settings.taxEnabled,
+            taxInclusive = settings.taxInclusive
+        )
+    }
+    val netTotal = taxResult.grandTotal
 
     val categories = remember(products) {
         listOf("All") + products.map { it.category }.distinct().sorted()
@@ -287,6 +327,7 @@ fun SalesScreen(
                             SaleHistoryCard(
                                 saleWithItems = swi,
                                 currencyCode = cur,
+                                settings = settings,
                                 onClick = { onShowReceipt(swi) }
                             )
                         }
@@ -365,6 +406,7 @@ fun SalesScreen(
                 subtotal = subtotal,
                 discountAmount = discountAmount,
                 netTotal = netTotal,
+                taxResult = taxResult,
                 settings = settings,
                 strings = strings,
                 onAddToCart = onAddToCart,
@@ -391,6 +433,11 @@ fun SalesScreen(
         ReceiptPreviewDialog(
             saleWithItems = receipt,
             settings = settings,
+            strings = strings,
+            lastPrintError = lastPrintError,
+            onPrintReceipt = { isReprint -> onPrintReceipt(receipt, isReprint) },
+            onClearPrintError = onClearPrintError,
+            onNotify = onNotify,
             onDismiss = { onShowReceipt(null) }
         )
     }
@@ -503,6 +550,7 @@ private fun CheckoutSheetContent(
     subtotal: Double,
     discountAmount: Double,
     netTotal: Double,
+    taxResult: TaxCalculationResult,
     settings: BusinessSettings,
     strings: AppStrings,
     onAddToCart: (ProductEntity) -> Unit,
@@ -724,19 +772,45 @@ private fun CheckoutSheetContent(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Subtotal", style = MaterialTheme.typography.bodyMedium)
-                    Text(Formatters.formatMoney(subtotal, cur), style = MaterialTheme.typography.bodyMedium)
+                    Text(strings.subtotal, style = MaterialTheme.typography.bodyMedium)
+                    Text(Formatters.formatMoney(subtotal, cur, settings.numberFormatStyle), style = MaterialTheme.typography.bodyMedium)
                 }
                 if (discountAmount > 0) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Discount", style = MaterialTheme.typography.bodyMedium, color = CoralDanger)
-                        Text("-${Formatters.formatMoney(discountAmount, cur)}", style = MaterialTheme.typography.bodyMedium, color = CoralDanger)
+                        Text(strings.discount, style = MaterialTheme.typography.bodyMedium, color = CoralDanger)
+                        Text("-${Formatters.formatMoney(discountAmount, cur, settings.numberFormatStyle)}", style = MaterialTheme.typography.bodyMedium, color = CoralDanger)
+                    }
+                }
+                if (settings.taxEnabled && (taxResult.totalTax > 0.0 || taxResult.breakdown.isNotEmpty())) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.taxableAmount, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Formatters.formatMoney(taxResult.taxableAmount, cur, settings.numberFormatStyle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    taxResult.breakdown.forEach { tb ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${tb.categoryName} (${Formatters.formatRate(tb.ratePercent)})", style = MaterialTheme.typography.bodySmall, color = NavyPrimary)
+                            Text(Formatters.formatMoney(tb.taxAmount, cur, settings.numberFormatStyle), style = MaterialTheme.typography.bodySmall, color = NavyPrimary)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            if (settings.taxInclusive) "${strings.taxLabel} (${strings.taxInclusive})" else "${strings.taxLabel} (${strings.taxExclusive})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NavyPrimary
+                        )
+                        Text(
+                            Formatters.formatMoney(taxResult.totalTax, cur, settings.numberFormatStyle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NavyPrimary
+                        )
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("TOTAL", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(Formatters.formatMoney(netTotal, cur), style = MaterialTheme.typography.titleLarge, color = EmeraldPrimary, fontWeight = FontWeight.Bold)
+                    Text(strings.grandTotal.uppercase(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(Formatters.formatMoney(netTotal, cur, settings.numberFormatStyle), style = MaterialTheme.typography.titleLarge, color = EmeraldPrimary, fontWeight = FontWeight.Bold)
                 }
                 if (changeDue > 0) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -773,6 +847,7 @@ private fun CheckoutSheetContent(
 private fun SaleHistoryCard(
     saleWithItems: SaleWithItems,
     currencyCode: String,
+    settings: BusinessSettings,
     onClick: () -> Unit
 ) {
     val s = saleWithItems.sale
@@ -788,9 +863,14 @@ private fun SaleHistoryCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(s.receiptNumber, style = MaterialTheme.typography.titleSmall, fontFamily = MonoFontFamily)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(s.receiptNumber, style = MaterialTheme.typography.titleSmall, fontFamily = MonoFontFamily)
+                    if (s.reprintCount > 0) {
+                        StatusBadge("R${s.reprintCount}", NavyPrimary, MaterialTheme.colorScheme.secondaryContainer)
+                    }
+                }
                 Text(
-                    text = "${Formatters.formatDateTime(s.timestamp)} · ${saleWithItems.items.sumOf { it.quantity }} item(s)",
+                    text = "${Formatters.formatDateTime(s.timestamp, settings.dateFormatPattern)} · ${saleWithItems.items.sumOf { it.quantity }} item(s)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -824,156 +904,318 @@ private fun SaleHistoryCard(
 fun ReceiptPreviewDialog(
     saleWithItems: SaleWithItems,
     settings: BusinessSettings,
+    strings: AppStrings,
+    lastPrintError: String? = null,
+    onPrintReceipt: (isReprint: Boolean) -> Unit = {},
+    onClearPrintError: () -> Unit = {},
+    onNotify: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val cur = settings.currencyCode
+    val numStyle = settings.numberFormatStyle
     val s = saleWithItems.sale
+    val breakdown = remember(s.taxBreakdownJson) { TaxCalculator.breakdownFromJson(s.taxBreakdownJson) }
+    var previewWidthMm by remember(settings.defaultPaperWidthMm) { mutableIntStateOf(settings.defaultPaperWidthMm) }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+        onResult = { uri ->
+            if (uri != null) {
+                runCatching {
+                    val bytes = ExportHelper.buildReceiptPdfBytes(saleWithItems, settings, previewWidthMm, strings)
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                }.onSuccess {
+                    onNotify("Receipt PDF saved")
+                }.onFailure {
+                    onNotify("Could not save receipt PDF")
+                }
+            }
+        }
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Receipt")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (s.taxAmount > 0.0 || settings.taxEnabled) settings.taxInvoiceTitle else "Receipt", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (settings.receiptShowLogo) {
-                    val logoFile = settings.logoPath?.let { File(it) }?.takeIf { it.exists() }
-                    if (logoFile != null) {
-                        AsyncImage(
-                            model = logoFile,
-                            contentDescription = "Business logo",
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .align(Alignment.CenterHorizontally),
-                            contentScale = ContentScale.Crop
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-                }
-                Text(
-                    text = settings.businessName.uppercase(),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (settings.address.isNotBlank()) {
-                    Text(settings.address, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                }
-                if (settings.receiptShowPhone && settings.phone.isNotBlank()) {
-                    Text("Tel: ${settings.phone}", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                }
-                if (settings.receiptHeader.isNotBlank()) {
-                    Text(settings.receiptHeader, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                Text("No: ${s.receiptNumber}", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
-                Text("Date: ${Formatters.formatDateTime(s.timestamp)}", style = MaterialTheme.typography.labelSmall)
-                if (!s.customerName.isNullOrBlank()) {
-                    Text("Customer: ${s.customerName}", style = MaterialTheme.typography.labelSmall)
-                }
-                Text("Payment: ${s.paymentMethod.replace("_", " ")}", style = MaterialTheme.typography.labelSmall)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                saleWithItems.items.forEach { item ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            "${item.quantity}x ${item.productName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = MonoFontFamily,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            Formatters.formatMoney(item.lineTotal, cur),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = MonoFontFamily
+                // Paper width preview toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                ) {
+                    listOf(58 to "58mm", 80 to "80mm").forEach { (mm, label) ->
+                        FilterChip(
+                            selected = previewWidthMm == mm,
+                            onClick = { previewWidthMm = mm },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = NavyPrimary,
+                                selectedLabelColor = Color.White
+                            )
                         )
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                if (s.discountAmount > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Discount", style = MaterialTheme.typography.bodySmall)
-                        Text("-${Formatters.formatMoney(s.discountAmount, cur)}", style = MaterialTheme.typography.bodySmall)
+
+                // Printer disconnect error + retry banner
+                if (!lastPrintError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CoralContainer,
+                        border = BorderStroke(1.dp, CoralDanger.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = CoralDanger, modifier = Modifier.size(18.dp))
+                                Text(lastPrintError, style = MaterialTheme.typography.bodySmall, color = CoralDanger, modifier = Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                TextButton(onClick = onClearPrintError) { Text(strings.close) }
+                                Button(
+                                    onClick = { onPrintReceipt(s.reprintCount > 0) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = CoralDanger),
+                                    modifier = Modifier.height(48.dp)
+                                ) { Text(strings.retry) }
+                            }
+                        }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("TOTAL", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(Formatters.formatMoney(s.totalAmount, cur), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Paid", style = MaterialTheme.typography.bodySmall)
-                    Text(Formatters.formatMoney(s.amountPaid, cur), style = MaterialTheme.typography.bodySmall)
-                }
-                if (s.changeGiven > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Change", style = MaterialTheme.typography.bodySmall)
-                        Text(Formatters.formatMoney(s.changeGiven, cur), style = MaterialTheme.typography.bodySmall)
+
+                // Thermal receipt paper card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (settings.receiptShowLogo) {
+                        val logoFile = settings.logoPath?.let { File(it) }?.takeIf { it.exists() }
+                        if (logoFile != null) {
+                            AsyncImage(
+                                model = logoFile,
+                                contentDescription = "Business logo",
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .align(Alignment.CenterHorizontally),
+                                contentScale = ContentScale.Crop
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
                     }
-                }
-                if (s.balanceDue > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Balance Due", style = MaterialTheme.typography.bodySmall, color = AmberWarning, fontWeight = FontWeight.Bold)
-                        Text(Formatters.formatMoney(s.balanceDue, cur), style = MaterialTheme.typography.bodySmall, color = AmberWarning, fontWeight = FontWeight.Bold)
-                    }
-                }
-                if (settings.receiptFooter.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        settings.receiptFooter,
+                        text = settings.businessName.uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (settings.address.isNotBlank()) {
+                        Text(settings.address, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
+                    Text(settings.countryName, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    if (settings.receiptShowPhone && settings.phone.isNotBlank()) {
+                        Text("Tel: ${settings.phone}", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
+                    if (settings.taxId.isNotBlank()) {
+                        Text("${settings.taxIdLabel}: ${settings.taxId}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
+                    val docHeader = if (settings.taxEnabled || s.taxAmount > 0.0) settings.taxInvoiceTitle else settings.receiptHeader
+                    if (docHeader.isNotBlank()) {
+                        Text(docHeader, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    }
+                    if (s.reprintCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = AmberContainer,
+                            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp)
+                        ) {
+                            Text(
+                                "COPY / REPRINT #${s.reprintCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberWarning,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Text("${strings.receiptNumber}: ${s.receiptNumber}", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
+                    Text("${strings.dateAndTime}: ${Formatters.formatDateTime(s.timestamp, settings.dateFormatPattern)}", style = MaterialTheme.typography.labelSmall)
+                    Text("${strings.cashier}: ${s.cashierName}", style = MaterialTheme.typography.labelSmall)
+                    if (!s.customerName.isNullOrBlank()) {
+                        Text("${strings.customer}: ${s.customerName}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text("${strings.paymentMethod}: ${s.paymentMethod.replace("_", " ")}", style = MaterialTheme.typography.labelSmall)
+                    if (s.paymentReference.isNotBlank()) {
+                        Text("Ref: ${s.paymentReference}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    saleWithItems.items.forEach { item ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.productName, style = MaterialTheme.typography.bodySmall, fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold)
+                                val rateTag = if (item.taxRatePercent > 0.0) " (${Formatters.formatRate(item.taxRatePercent)})" else ""
+                                Text(
+                                    "${item.quantity} ${item.unit} x ${Formatters.formatMoney(item.sellingPrice, cur, numStyle)}$rateTag",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                Formatters.formatMoney(item.lineTotal, cur, numStyle),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = MonoFontFamily
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.subtotal, style = MaterialTheme.typography.bodySmall)
+                        Text(Formatters.formatMoney(s.subtotal, cur, numStyle), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (s.discountAmount > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(strings.discount, style = MaterialTheme.typography.bodySmall, color = CoralDanger)
+                            Text("-${Formatters.formatMoney(s.discountAmount, cur, numStyle)}", style = MaterialTheme.typography.bodySmall, color = CoralDanger)
+                        }
+                    }
+                    if (s.taxAmount > 0.0 || breakdown.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(strings.taxableAmount, style = MaterialTheme.typography.bodySmall)
+                            Text(Formatters.formatMoney(s.taxableAmount, cur, numStyle), style = MaterialTheme.typography.bodySmall)
+                        }
+                        breakdown.forEach { tb ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${tb.categoryName} (${Formatters.formatRate(tb.ratePercent)})", style = MaterialTheme.typography.labelSmall, color = NavyPrimary)
+                                Text(Formatters.formatMoney(tb.taxAmount, cur, numStyle), style = MaterialTheme.typography.labelSmall, color = NavyPrimary)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                if (s.taxInclusive) "${strings.taxLabel} (incl.)" else "${strings.taxLabel} (excl.)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(Formatters.formatMoney(s.taxAmount, cur, numStyle), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.grandTotal.uppercase(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(Formatters.formatMoney(s.totalAmount, cur, numStyle), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.amountPaid, style = MaterialTheme.typography.bodySmall)
+                        Text(Formatters.formatMoney(s.amountPaid, cur, numStyle), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (s.changeGiven > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(strings.changeDue, style = MaterialTheme.typography.bodySmall)
+                            Text(Formatters.formatMoney(s.changeGiven, cur, numStyle), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (s.balanceDue > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(strings.balanceDue, style = MaterialTheme.typography.bodySmall, color = AmberWarning, fontWeight = FontWeight.Bold)
+                            Text(Formatters.formatMoney(s.balanceDue, cur, numStyle), style = MaterialTheme.typography.bodySmall, color = AmberWarning, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Text(
+                        text = if (s.fiscalReference.isNotBlank()) "Fiscal Ref: ${s.fiscalReference}" else "Offline Record - Not Fiscalised",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val footer = settings.receiptFooter.ifBlank { strings.thankYou }
+                    Text(
+                        footer,
                         style = MaterialTheme.typography.labelSmall,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                // 4 Required Action Buttons (2x2 grid for clean phone layout & 48dp touch targets)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { onPrintReceipt(false) },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("print_receipt_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.printReceipt, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Button(
+                            onClick = { savePdfLauncher.launch("${s.receiptNumber}.pdf") },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("save_receipt_pdf_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.saveAsPdf, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val txt = ExportHelper.buildReceiptText(saleWithItems, settings, previewWidthMm, strings)
+                                ExportHelper.shareText(context, "Receipt ${s.receiptNumber}", txt)
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("share_receipt_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.shareReceipt, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { onPrintReceipt(true) },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("reprint_receipt_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.reprintReceipt, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val txt = ExportHelper.buildReceiptText(saleWithItems, settings)
-                        ExportHelper.shareText(context, "Receipt ${s.receiptNumber}", txt)
-                    }
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Share")
-                }
-                Button(
-                    onClick = {
-                        val bytes = ExportHelper.buildReceiptPdfBytes(saleWithItems, settings)
-                        ExportHelper.shareBytesAsFile(
-                            context = context,
-                            fileName = "${s.receiptNumber}.pdf",
-                            mimeType = "application/pdf",
-                            bytes = bytes,
-                            chooserTitle = "Save or Print Receipt PDF"
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary)
-                ) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("PDF")
-                }
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("receipt_done_button")) {
+                Text(strings.done)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
         }
     )
 }

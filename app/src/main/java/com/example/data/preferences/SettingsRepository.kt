@@ -5,9 +5,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.tax.CountryProfile
+import com.example.util.Formatters
 import com.example.util.PinSecurity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -21,13 +24,24 @@ data class BusinessSettings(
     val address: String = "",
     val tagline: String = "Quality Goods & Service",
     val logoPath: String? = null,
+    val countryCode: String = "MW",
+    val countryName: String = "Malawi",
+    val dateFormatPattern: String = "dd MMM yyyy",
+    val numberFormatStyle: String = "COMMA_DOT",
     val currencyCode: String = "MWK",
-    val languageCode: String = "en", // "en" (English) or "ny" (Chichewa)
+    val languageCode: String = "en",
     val themeMode: String = "LIGHT", // "LIGHT", "DARK", "SYSTEM"
+    val taxEnabled: Boolean = false,
+    val taxInclusive: Boolean = true,
+    val taxSystem: String = "VAT", // VAT, GST, SALES_TAX, IVA, CUSTOM
+    val taxId: String = "",
+    val taxIdLabel: String = "TPIN",
+    val taxInvoiceTitle: String = "TAX INVOICE",
     val receiptHeader: String = "Official Sales Receipt",
     val receiptFooter: String = "Thank you for your business!",
     val receiptShowLogo: Boolean = true,
     val receiptShowPhone: Boolean = true,
+    val defaultPaperWidthMm: Int = 58, // 58 or 80
     val pinEnabled: Boolean = false,
     val pinHash: String = "",
     val pinSalt: String = "",
@@ -43,13 +57,24 @@ class SettingsRepository(private val context: Context) {
         val ADDRESS = stringPreferencesKey("address")
         val TAGLINE = stringPreferencesKey("tagline")
         val LOGO_PATH = stringPreferencesKey("logo_path")
+        val COUNTRY_CODE = stringPreferencesKey("country_code")
+        val COUNTRY_NAME = stringPreferencesKey("country_name")
+        val DATE_FORMAT = stringPreferencesKey("date_format_pattern")
+        val NUMBER_FORMAT = stringPreferencesKey("number_format_style")
         val CURRENCY_CODE = stringPreferencesKey("currency_code")
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val TAX_ENABLED = booleanPreferencesKey("tax_enabled")
+        val TAX_INCLUSIVE = booleanPreferencesKey("tax_inclusive")
+        val TAX_SYSTEM = stringPreferencesKey("tax_system")
+        val TAX_ID = stringPreferencesKey("tax_id")
+        val TAX_ID_LABEL = stringPreferencesKey("tax_id_label")
+        val TAX_INVOICE_TITLE = stringPreferencesKey("tax_invoice_title")
         val RECEIPT_HEADER = stringPreferencesKey("receipt_header")
         val RECEIPT_FOOTER = stringPreferencesKey("receipt_footer")
         val RECEIPT_SHOW_LOGO = booleanPreferencesKey("receipt_show_logo")
         val RECEIPT_SHOW_PHONE = booleanPreferencesKey("receipt_show_phone")
+        val PAPER_WIDTH_MM = intPreferencesKey("default_paper_width_mm")
         val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
@@ -58,6 +83,10 @@ class SettingsRepository(private val context: Context) {
     }
 
     val settings: Flow<BusinessSettings> = context.dataStore.data.map { prefs ->
+        val dateFmt = prefs[Keys.DATE_FORMAT] ?: "dd MMM yyyy"
+        val numFmt = prefs[Keys.NUMBER_FORMAT] ?: "COMMA_DOT"
+        Formatters.activeDatePattern = dateFmt
+        Formatters.activeNumberStyle = numFmt
         BusinessSettings(
             businessName = prefs[Keys.BUSINESS_NAME] ?: "My Business",
             ownerName = prefs[Keys.OWNER_NAME] ?: "Business Owner",
@@ -65,13 +94,24 @@ class SettingsRepository(private val context: Context) {
             address = prefs[Keys.ADDRESS] ?: "",
             tagline = prefs[Keys.TAGLINE] ?: "Quality Goods & Service",
             logoPath = prefs[Keys.LOGO_PATH],
+            countryCode = prefs[Keys.COUNTRY_CODE] ?: "MW",
+            countryName = prefs[Keys.COUNTRY_NAME] ?: "Malawi",
+            dateFormatPattern = dateFmt,
+            numberFormatStyle = numFmt,
             currencyCode = prefs[Keys.CURRENCY_CODE] ?: "MWK",
             languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
             themeMode = prefs[Keys.THEME_MODE] ?: "LIGHT",
+            taxEnabled = prefs[Keys.TAX_ENABLED] ?: false,
+            taxInclusive = prefs[Keys.TAX_INCLUSIVE] ?: true,
+            taxSystem = prefs[Keys.TAX_SYSTEM] ?: "VAT",
+            taxId = prefs[Keys.TAX_ID] ?: "",
+            taxIdLabel = prefs[Keys.TAX_ID_LABEL] ?: "TPIN",
+            taxInvoiceTitle = prefs[Keys.TAX_INVOICE_TITLE] ?: "TAX INVOICE",
             receiptHeader = prefs[Keys.RECEIPT_HEADER] ?: "Official Sales Receipt",
             receiptFooter = prefs[Keys.RECEIPT_FOOTER] ?: "Thank you for your business!",
             receiptShowLogo = prefs[Keys.RECEIPT_SHOW_LOGO] ?: true,
             receiptShowPhone = prefs[Keys.RECEIPT_SHOW_PHONE] ?: true,
+            defaultPaperWidthMm = prefs[Keys.PAPER_WIDTH_MM] ?: 58,
             pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
             pinHash = prefs[Keys.PIN_HASH] ?: "",
             pinSalt = prefs[Keys.PIN_SALT] ?: "",
@@ -94,6 +134,48 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.ADDRESS] = address.trim()
             prefs[Keys.TAGLINE] = tagline.trim()
             prefs[Keys.ONBOARDING_COMPLETED] = true
+        }
+    }
+
+    suspend fun applyCountryProfile(profile: CountryProfile) {
+        Formatters.activeDatePattern = profile.dateFormatPattern
+        Formatters.activeNumberStyle = profile.numberFormatStyle
+        context.dataStore.edit { prefs ->
+            prefs[Keys.COUNTRY_CODE] = profile.code
+            prefs[Keys.COUNTRY_NAME] = profile.name
+            prefs[Keys.CURRENCY_CODE] = profile.currencyCode
+            prefs[Keys.DATE_FORMAT] = profile.dateFormatPattern
+            prefs[Keys.NUMBER_FORMAT] = profile.numberFormatStyle
+            prefs[Keys.TAX_SYSTEM] = profile.taxSystem
+            prefs[Keys.TAX_ID_LABEL] = profile.taxIdLabel
+            prefs[Keys.TAX_INVOICE_TITLE] = profile.invoiceTitle
+        }
+    }
+
+    suspend fun updateTaxSettings(
+        taxEnabled: Boolean,
+        taxInclusive: Boolean,
+        taxSystem: String,
+        taxId: String,
+        taxIdLabel: String,
+        invoiceTitle: String
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.TAX_ENABLED] = taxEnabled
+            prefs[Keys.TAX_INCLUSIVE] = taxInclusive
+            prefs[Keys.TAX_SYSTEM] = taxSystem.trim().ifBlank { "VAT" }
+            prefs[Keys.TAX_ID] = taxId.trim()
+            prefs[Keys.TAX_ID_LABEL] = taxIdLabel.trim().ifBlank { "Tax ID" }
+            prefs[Keys.TAX_INVOICE_TITLE] = invoiceTitle.trim().ifBlank { "TAX INVOICE" }
+        }
+    }
+
+    suspend fun updateNumberAndDateFormat(datePattern: String, numberStyle: String) {
+        Formatters.activeDatePattern = datePattern
+        Formatters.activeNumberStyle = numberStyle
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DATE_FORMAT] = datePattern
+            prefs[Keys.NUMBER_FORMAT] = numberStyle
         }
     }
 
@@ -127,6 +209,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.RECEIPT_SHOW_LOGO] = showLogo
             prefs[Keys.RECEIPT_SHOW_PHONE] = showPhone
         }
+    }
+
+    suspend fun updatePaperWidth(mm: Int) {
+        context.dataStore.edit { prefs -> prefs[Keys.PAPER_WIDTH_MM] = if (mm == 80) 80 else 58 }
     }
 
     suspend fun setPin(pin: String) {

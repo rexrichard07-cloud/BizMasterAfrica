@@ -3,6 +3,28 @@
 
     <!-- Optional install-time permission only to detect offline/online badge status -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Needed only for optional Wi-Fi thermal printer (TCP 9100) and authorized fiscal API calls -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Bluetooth permissions for thermal receipt printers (Android 11 and below) -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <!-- Bluetooth permissions for Android 12+ (never used for location) -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
 
     <application
         android:name=".BizMasterApp"

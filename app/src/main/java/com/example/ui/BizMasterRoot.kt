@@ -26,6 +26,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +34,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.PinLockOverlay
@@ -41,11 +45,14 @@ import com.example.ui.i18n.Strings
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExpensesScreen
+import com.example.ui.screens.LanguageSettingsScreen
 import com.example.ui.screens.MoreScreen
+import com.example.ui.screens.PrinterSettingsScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockScreen
+import com.example.ui.screens.TaxSettingsScreen
 import com.example.ui.state.BizMasterViewModel
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
@@ -63,11 +70,15 @@ enum class MoreSubScreen {
     HUB,
     CUSTOMERS,
     EXPENSES,
-    SETTINGS
+    SETTINGS,
+    LANGUAGES,
+    TAX_SETTINGS,
+    PRINTER_SETTINGS
 }
 
 @Composable
 fun BizMasterRoot(viewModel: BizMasterViewModel) {
+    val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isUnlocked by viewModel.isUnlocked.collectAsStateWithLifecycle()
@@ -85,8 +96,16 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val reportData by viewModel.reportData.collectAsStateWithLifecycle()
     val selectedReportRange by viewModel.selectedReportRange.collectAsStateWithLifecycle()
+    val taxCategories by viewModel.taxCategories.collectAsStateWithLifecycle()
+    val taxAuditLogs by viewModel.taxAuditLogs.collectAsStateWithLifecycle()
+    val savedPrinters by viewModel.savedPrinters.collectAsStateWithLifecycle()
+    val printJobs by viewModel.printJobs.collectAsStateWithLifecycle()
+    val lastPrintError by viewModel.lastPrintError.collectAsStateWithLifecycle()
 
     val strings = remember(settings.languageCode) { Strings.forLanguage(settings.languageCode) }
+    val layoutDirection = remember(settings.languageCode) {
+        if (Strings.isRtl(settings.languageCode)) LayoutDirection.Rtl else LayoutDirection.Ltr
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -114,6 +133,7 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
     var openAddCustomerFlag by remember { mutableStateOf(false) }
     var openAddExpenseFlag by remember { mutableStateOf(false) }
 
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -243,14 +263,16 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                     movements = movements,
                     currencyCode = settings.currencyCode,
                     strings = strings,
+                    taxCategories = taxCategories,
+                    countryCode = settings.countryCode,
                     openAddOnLaunch = openAddProductFlag,
                     filterLowStockOnLaunch = filterLowStockFlag,
                     onConsumeLaunchFlags = {
                         openAddProductFlag = false
                         filterLowStockFlag = false
                     },
-                    onSaveProduct = { id, name, sku, cat, buy, sell, qty, low, unit, img, notes ->
-                        viewModel.saveProduct(id, name, sku, cat, buy, sell, qty, low, unit, img, notes)
+                    onSaveProduct = { id, name, sku, cat, buy, sell, qty, low, unit, img, notes, taxCatId ->
+                        viewModel.saveProduct(id, name, sku, cat, buy, sell, qty, low, unit, img, notes, taxCatId)
                     },
                     onAdjustStock = { pid, delta, type, note ->
                         viewModel.adjustStock(pid, delta, type, note)
@@ -266,6 +288,8 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                     latestReceipt = latestReceipt,
                     settings = settings,
                     strings = strings,
+                    taxCategories = taxCategories,
+                    lastPrintError = lastPrintError,
                     onAddToCart = { viewModel.addToCart(it) },
                     onDecrementCart = { viewModel.decrementCartItem(it) },
                     onClearCart = { viewModel.clearCart() },
@@ -277,6 +301,9 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                     onUpdateNote = { viewModel.updateSaleNote(it) },
                     onCompleteSale = { viewModel.completeSale {} },
                     onShowReceipt = { viewModel.showReceipt(it) },
+                    onPrintReceipt = { receipt, isReprint -> viewModel.printReceipt(context, receipt, isReprint) },
+                    onClearPrintError = { viewModel.clearPrintError() },
+                    onNotify = { viewModel.emitMessage(it) },
                     onGoToStock = { currentTab = MainTab.STOCK }
                 )
 
@@ -285,6 +312,7 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                     selectedRange = selectedReportRange,
                     currencyCode = settings.currencyCode,
                     strings = strings,
+                    settings = settings,
                     onSelectRange = { viewModel.selectReportRange(it) },
                     onSetCustomRange = { s, e -> viewModel.setCustomReportRange(s, e) },
                     onBuildPdfBytes = { viewModel.buildPdfBytes() },
@@ -355,11 +383,59 @@ fun BizMasterRoot(viewModel: BizMasterViewModel) {
                         onDeleteEmployee = { viewModel.deleteEmployee(it) },
                         onCreateBackupBytes = { viewModel.createBackupJsonBytes() },
                         onRestoreBackupJson = { viewModel.restoreBackupJson(it) },
+                        onOpenLanguageSettings = { moreSubScreen = MoreSubScreen.LANGUAGES },
+                        onOpenTaxSettings = { moreSubScreen = MoreSubScreen.TAX_SETTINGS },
+                        onOpenPrinterSettings = { moreSubScreen = MoreSubScreen.PRINTER_SETTINGS },
+                        onNotify = { viewModel.emitMessage(it) }
+                    )
+
+                    MoreSubScreen.LANGUAGES -> LanguageSettingsScreen(
+                        selectedLanguageCode = settings.languageCode,
+                        strings = strings,
+                        onSelectLanguage = { viewModel.updateLanguage(it) },
+                        onBack = { moreSubScreen = MoreSubScreen.SETTINGS }
+                    )
+
+                    MoreSubScreen.TAX_SETTINGS -> TaxSettingsScreen(
+                        settings = settings,
+                        strings = strings,
+                        taxCategories = taxCategories,
+                        taxAuditLogs = taxAuditLogs,
+                        onBack = { moreSubScreen = MoreSubScreen.SETTINGS },
+                        onApplyCountry = { viewModel.applyCountryProfile(it) },
+                        onUpdateTaxSettings = { enabled, incl, sys, id, label, title ->
+                            viewModel.updateTaxSettings(enabled, incl, sys, id, label, title)
+                        },
+                        onUpdateDateAndNumberFormat = { dateFmt, numStyle ->
+                            viewModel.updateDateAndNumberFormat(dateFmt, numStyle)
+                        },
+                        onSaveTaxCategory = { id, cc, name, type, rate, isDef, eff, reason ->
+                            viewModel.saveTaxCategory(id, cc, name, type, rate, isDef, eff, reason)
+                        },
+                        onDeleteTaxCategory = { viewModel.deleteTaxCategory(it) },
+                        onVerifyAdminPin = { viewModel.verifyPin(it) },
+                        onNotify = { viewModel.emitMessage(it) }
+                    )
+
+                    MoreSubScreen.PRINTER_SETTINGS -> PrinterSettingsScreen(
+                        settings = settings,
+                        strings = strings,
+                        savedPrinters = savedPrinters,
+                        printJobs = printJobs,
+                        onBack = { moreSubScreen = MoreSubScreen.SETTINGS },
+                        onUpdatePaperWidth = { viewModel.updatePaperWidth(it) },
+                        onSavePrinter = { name, type, addr, mm, isDef ->
+                            viewModel.savePrinter(name, type, addr, mm, isDef)
+                        },
+                        onSetDefaultPrinter = { viewModel.setDefaultPrinter(it) },
+                        onDeletePrinter = { viewModel.deletePrinter(it) },
+                        onTestPrint = { viewModel.testPrint(context, it) },
                         onNotify = { viewModel.emitMessage(it) }
                     )
                 }
             }
         }
+    }
     }
 }
 
