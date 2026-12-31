@@ -2,13 +2,14 @@ workflows:
   bizmaster-android-debug:
     name: BizMaster Africa Debug APK
     max_build_duration: 60
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     environment:
       java: 21
     scripts:
       - name: Configure Android SDK and environment
         script: |
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/local.properties"
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "sdk.dir=$SDK_DIR" > "$CM_BUILD_DIR/local.properties"
           if [ ! -f "$CM_BUILD_DIR/.env" ] && [ -f "$CM_BUILD_DIR/.env.example" ]; then
             cp "$CM_BUILD_DIR/.env.example" "$CM_BUILD_DIR/.env"
           fi
@@ -16,7 +17,8 @@ workflows:
         script: |
           if [ ! -f "$CM_BUILD_DIR/debug.keystore" ]; then
             if [ -f "$CM_BUILD_DIR/debug.keystore.base64" ]; then
-              base64 -d "$CM_BUILD_DIR/debug.keystore.base64" > "$CM_BUILD_DIR/debug.keystore"
+              (base64 -d < "$CM_BUILD_DIR/debug.keystore.base64" > "$CM_BUILD_DIR/debug.keystore") 2>/dev/null || \
+              (base64 -D < "$CM_BUILD_DIR/debug.keystore.base64" > "$CM_BUILD_DIR/debug.keystore")
             else
               keytool -genkeypair -v \
                 -keystore "$CM_BUILD_DIR/debug.keystore" \
@@ -39,7 +41,7 @@ workflows:
   bizmaster-android-release:
     name: BizMaster Africa Release APK & AAB
     max_build_duration: 60
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     environment:
       java: 21
       # Optional: Add a Codemagic environment variable group containing:
@@ -47,12 +49,14 @@ workflows:
     scripts:
       - name: Configure Android SDK and environment
         script: |
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/local.properties"
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "sdk.dir=$SDK_DIR" > "$CM_BUILD_DIR/local.properties"
           if [ ! -f "$CM_BUILD_DIR/.env" ] && [ -f "$CM_BUILD_DIR/.env.example" ]; then
             cp "$CM_BUILD_DIR/.env.example" "$CM_BUILD_DIR/.env"
           fi
           if [ -n "$CM_KEYSTORE" ]; then
-            echo "$CM_KEYSTORE" | base64 -d > "$CM_BUILD_DIR/my-upload-key.jks"
+            (printf '%s' "$CM_KEYSTORE" | base64 -d > "$CM_BUILD_DIR/my-upload-key.jks") 2>/dev/null || \
+            (printf '%s' "$CM_KEYSTORE" | base64 -D > "$CM_BUILD_DIR/my-upload-key.jks")
           fi
       - name: Build Release APK and AAB
         script: |
